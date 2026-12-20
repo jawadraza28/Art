@@ -1,0 +1,591 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Session } from "next-auth";
+import { MongoClient, ObjectId } from "mongodb";
+import { auth } from "@/lib/auth";
+import { getDatabase } from "@/lib/mongodb";
+import { GET as listArtists } from "@/app/api/artists/route";
+import { PATCH as closeJobListing } from "@/app/api/jobs/[id]/route";
+import { POST as createMarketListing } from "@/app/api/market/route";
+import { GET as listMessages, POST as createMessage } from "@/app/api/messages/route";
+import { GET as getConversation } from "@/app/api/messages/[id]/route";
+import { GET as getPosts, POST as createPost } from "@/app/api/posts/route";
+import { GET as getProfile, PATCH as updateProfile } from "@/app/api/profile/route";
+import { GET as getStatus } from "@/app/api/status/route";
+
+vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
+vi.mock("@/lib/mongodb", () => ({ getDatabase: vi.fn() }));
+vi.mock("next/server", () => ({
+  connection: vi.fn().mockResolvedValue(undefined),
+}));
+
+const authenticatedSession: Session = {
+  expires: "2099-01-01T00:00:00.000Z",
+  user: {
+    id: "artist-1",
+    name: "Test Artist",
+    email: "artist@example.com",
+    image: null,
+  },
+};
+const authMock = vi.mocked(auth as () => Promise<Session | null>);
+
+function jsonRequest(path: string, method: string, body: unknown) {
+  return new Request(`http://localhost${path}`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+describe("API content validation", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    authMock.mockResolvedValue(authenticatedSession);
+  });
+
+  it("rejects a post with an unsupported video URL before connecting to MongoDB", async () => {
+    const response = await createPost(
+      jsonRequest("/api/posts", "POST", {
+        caption: "Artwork",
+        mediaUrl: "https://youtube.com.example.org/watch?v=spoof",
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: "Use a secure YouTube or Instagram link for external videos.",
+    });
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("rejects an image URL from an unconfigured Cloudinary account", async () => {
+    const previousCloudName = process.env.CLOUDINARY_CLOUD_NAME;
+    process.env.CLOUDINARY_CLOUD_NAME = "atelier";
+    try {
+      const response = await createPost(
+        jsonRequest("/api/posts", "POST", {
+          imageUrl: "https://res.cloudinary.com/other/image/upload/artwork.jpg",
+        }),
+      );
+
+      expect(response.status).toBe(400);
+      expect(getDatabase).not.toHaveBeenCalled();
+    } finally {
+      if (previousCloudName === undefined) {
+        delete process.env.CLOUDINARY_CLOUD_NAME;
+      } else {
+        process.env.CLOUDINARY_CLOUD_NAME = previousCloudName;
+      }
+    }
+  });
+
+  it("rejects an invalid profile handle before connecting to MongoDB", async () => {
+    const response = await updateProfile(
+      jsonRequest("/api/profile", "PATCH", { handle: "invalid handle" }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("rejects a profile image hosted outside the configured Cloudinary account", async () => {
+    vi.stubEnv("CLOUDINARY_CLOUD_NAME", "atelier");
+    const database = new MongoClient("mongodb://localhost").db("atelier");
+    const users = database.collection("users");
+    vi.spyOn(users, "findOne").mockResolvedValue({
+      _id: new ObjectId(),
+      googleId: "artist-1",
+      name: "Test Artist",
+      email: "artist@example.com",
+      image: "https://lh3.googleusercontent.com/google-avatar",
+      googleImage: "https://lh3.googleusercontent.com/google-avatar",
+      handle: "test-artist",
+    } as never);
+    vi.spyOn(users, "updateOne");
+    vi.spyOn(database, "collection").mockReturnValue(users);
+    vi.mocked(getDatabase).mockResolvedValue(database);
+
+    const response = await updateProfile(
+      jsonRequest("/api/profile", "PATCH", {
+        handle: "test-artist",
+        avatar: "https://res.cloudinary.com/other/image/upload/profile.jpg",
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: "Upload a profile image to the configured Cloudinary account or use your Google photo.",
+    });
+    expect(users.updateOne).not.toHaveBeenCalled();
+  });
+
+  it("requires authentication before accepting artwork", async () => {
+    authMock.mockResolvedValueOnce(null);
+
+    const response = await createPost(
+      jsonRequest("/api/posts", "POST", { caption: "Artwork" }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("returns a clear not-found response for invalid shared artwork links", async () => {
+    const response = await getPosts(
+      new Request("http://localhost/api/posts?postId=invalid"),
+    );
+
+    expect(response.status).toBe(404);
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("requires authentication before loading direct messages", async () => {
+    authMock.mockResolvedValueOnce(null);
+
+    const response = await listMessages();
+
+    expect(response.status).toBe(401);
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("returns rich artwork details for messages already in a conversation", async () => {
+    const threadId = new ObjectId();
+    const artistId = new ObjectId();
+    const postId = new ObjectId();
+    const createdAt = new Date();
+    const threads = {
+      findOne: vi.fn().mockResolvedValue({
+        _id: threadId,
+        participantIds: ["artist-1", "artist-2"],
+        updatedAt: createdAt,
+      }),
+      updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
+    };
+    const users = {
+      findOne: vi.fn().mockResolvedValue({
+        _id: artistId,
+        googleId: "artist-1",
+        name: "Artist One",
+        handle: "artist-one",
+        image: "",
+      }),
+    };
+    const messages = {
+      find: vi.fn(() => ({
+        sort: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        toArray: vi.fn().mockResolvedValue([
+          {
+            _id: new ObjectId(),
+            senderId: "artist-1",
+            senderName: "Artist One",
+            senderHandle: "artist-one",
+            text: "Take a look at this.",
+            sharedPostId: postId.toString(),
+            createdAt,
+          },
+        ]),
+      })),
+    };
+    const posts = {
+      find: vi.fn(() => ({
+        toArray: vi.fn().mockResolvedValue([
+          {
+            _id: postId,
+            userName: "Artist One",
+            userHandle: "artist-one",
+            userImage: "https://res.cloudinary.com/atelier/image/upload/avatar.jpg",
+            imageUrl: "https://res.cloudinary.com/atelier/image/upload/work.jpg",
+            caption: "A finished illustration",
+            likes: 12,
+            comments: 4,
+          },
+        ]),
+      })),
+    };
+    const collections = { message_threads: threads, users, messages, posts };
+    const database = {
+      collection: vi.fn((name: keyof typeof collections) => collections[name]),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const response = await getConversation(
+      new Request(`http://localhost/api/messages/${threadId}`),
+      { params: Promise.resolve({ id: threadId.toString() }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      messages: [
+        {
+          sharedArtwork: {
+            id: postId.toString(),
+            caption: "A finished illustration",
+            artistName: "Artist One",
+            artistHandle: "@artist-one",
+            likes: 12,
+            comments: 4,
+          },
+        },
+      ],
+    });
+  });
+
+  it("returns a first-login welcome state only once", async () => {
+    const database = new MongoClient("mongodb://localhost").db("atelier");
+    const profileCollection = database.collection("users");
+    const profile = {
+      _id: new ObjectId(),
+      googleId: "artist-1",
+      name: "Test Artist",
+      email: "artist@example.com",
+      handle: "test-artist",
+      image: "",
+      bio: "",
+      location: "",
+      website: "",
+      skills: [],
+      availableForWork: false,
+      followerIds: [],
+      welcomePending: true,
+    };
+    vi.spyOn(profileCollection, "findOneAndUpdate")
+      .mockResolvedValueOnce(profile as never)
+      .mockResolvedValueOnce(null);
+    vi.spyOn(profileCollection, "findOne").mockResolvedValue(profile as never);
+    vi.spyOn(database, "collection").mockReturnValue(profileCollection);
+    vi.mocked(getDatabase).mockResolvedValue(database);
+
+    const firstResponse = await getProfile();
+    const returningResponse = await getProfile();
+
+    expect(await firstResponse.json()).toMatchObject({ isNewUser: true });
+    expect(await returningResponse.json()).toMatchObject({ isNewUser: false });
+  });
+
+  it("shows one artist profile for duplicate records sharing an email", async () => {
+    vi.stubEnv("MONGODB_URI", "mongodb://configured.example/atelier");
+    authMock.mockResolvedValueOnce({
+      ...authenticatedSession,
+      user: {
+        ...authenticatedSession.user,
+        email: "viewer@example.com",
+      },
+    });
+    const database = new MongoClient("mongodb://localhost").db("atelier");
+    const profileCollection = database.collection("users");
+    const cursor = {
+      sort: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      toArray: vi.fn().mockResolvedValue([
+        {
+          _id: new ObjectId(),
+          googleId: "creator-canonical",
+          name: "Creator",
+          handle: "creator-old",
+          email: "creator@example.com",
+          createdAt: new Date(1),
+          updatedAt: new Date(2),
+        },
+        {
+          _id: new ObjectId(),
+          googleId: "creator-duplicate",
+          name: "Creator",
+          handle: "creator-new",
+          email: "creator@example.com",
+          createdAt: new Date(3),
+          updatedAt: new Date(4),
+        },
+        {
+          _id: new ObjectId(),
+          googleId: "viewer-legacy",
+          name: "Viewer",
+          handle: "viewer-copy",
+          email: "viewer@example.com",
+        },
+        {
+          _id: new ObjectId(),
+          googleId: "other-artist",
+          name: "Other",
+          handle: "other-artist",
+          email: "other@example.com",
+        },
+      ]),
+    };
+    vi.spyOn(profileCollection, "find").mockReturnValue(cursor as never);
+    vi.spyOn(database, "collection").mockReturnValue(profileCollection);
+    vi.mocked(getDatabase).mockResolvedValue(database);
+
+    const response = await listArtists(new Request("http://localhost/api/artists"));
+    const body = await response.json();
+    expect(response.status).toBe(200);
+    const artists = body as Array<{ handle: string }>;
+
+    expect(artists.map((artist) => artist.handle).sort()).toEqual([
+      "@creator-old",
+      "@other-artist",
+    ]);
+  });
+
+  it("rejects empty direct messages before connecting to MongoDB", async () => {
+    const response = await createMessage(
+      jsonRequest("/api/messages", "POST", {
+        recipientId: "artist-2",
+        text: "   ",
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("persists a shared-artwork message and exposes it as unread to the recipient", async () => {
+    const recipientSession: Session = {
+      ...authenticatedSession,
+      user: {
+        ...authenticatedSession.user,
+        id: "artist-2",
+        email: "recipient@example.com",
+      },
+    };
+    authMock
+      .mockResolvedValueOnce(authenticatedSession)
+      .mockResolvedValueOnce(recipientSession);
+
+    const recipientId = new ObjectId();
+    const threadId = new ObjectId();
+    const sender = {
+      _id: new ObjectId(),
+      googleId: "artist-1",
+      name: "Test Artist",
+      handle: "test-artist",
+      image: "",
+    };
+    const recipient = {
+      _id: recipientId,
+      googleId: "artist-2",
+      name: "Recipient Artist",
+      handle: "recipient-artist",
+      image: "",
+    };
+    type TestThread = {
+      _id: ObjectId;
+      participantKey: string;
+      participantIds: string[];
+      unreadBy: string[];
+      lastMessage?: { senderId: string; text: string; createdAt: Date };
+      createdAt: Date;
+      updatedAt: Date;
+    };
+    let thread: TestThread | null = null;
+    const users = {
+      findOne: vi.fn(async (filter: { googleId?: string; _id?: ObjectId }) => {
+        if (filter.googleId === sender.googleId) return sender;
+        if (filter._id?.equals(recipientId)) return recipient;
+        return null;
+      }),
+      find: vi.fn(() => ({
+        toArray: vi.fn().mockResolvedValue([sender]),
+      })),
+    };
+    const threads = {
+      createIndex: vi.fn().mockResolvedValue("participantKey_1"),
+      updateOne: vi.fn(async (_filter: unknown, update: Record<string, unknown>) => {
+        if (update.$setOnInsert) {
+          thread = { ...(update.$setOnInsert as Omit<TestThread, "_id">), _id: threadId };
+        } else if (thread && update.$set && update.$addToSet) {
+          const addToSet = update.$addToSet as { unreadBy: string };
+          thread = {
+            ...thread,
+            ...(update.$set as Pick<TestThread, "lastMessage" | "updatedAt">),
+            unreadBy: [...new Set([...thread.unreadBy, addToSet.unreadBy])],
+          };
+        }
+        return { matchedCount: 1, upsertedCount: 0 };
+      }),
+      findOne: vi.fn(async () => thread),
+      find: vi.fn(() => ({
+        sort: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        toArray: vi.fn(async () => (thread ? [thread] : [])),
+      })),
+    };
+    const insertedMessageId = new ObjectId();
+    const sharedPostId = new ObjectId();
+    const posts = {
+      findOne: vi.fn().mockResolvedValue({
+        userName: "Illustrator",
+        userHandle: "illustrator",
+        userImage: "https://res.cloudinary.com/atelier/image/upload/avatar.jpg",
+        imageUrl: "https://res.cloudinary.com/atelier/image/upload/artwork.jpg",
+        caption: "A colorful study",
+        likes: 8,
+        comments: 3,
+      }),
+    };
+    const messages = {
+      createIndex: vi.fn().mockResolvedValue("threadId_1_createdAt_-1"),
+      insertOne: vi.fn().mockResolvedValue({ insertedId: insertedMessageId }),
+    };
+    const collections = { users, message_threads: threads, messages, posts };
+    const database = {
+      collection: vi.fn((name: keyof typeof collections) => collections[name]),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const sendResponse = await createMessage(
+      jsonRequest("/api/messages", "POST", {
+        recipientId: recipientId.toString(),
+        text: "Hello from Atelier",
+        sharedPostId: sharedPostId.toString(),
+      }),
+    );
+    const sent = await sendResponse.json();
+    const inboxResponse = await listMessages();
+    const inbox = await inboxResponse.json();
+
+    expect(sendResponse.status).toBe(201);
+    expect(sent).toMatchObject({
+      threadId: threadId.toString(),
+      message: {
+        id: insertedMessageId.toString(),
+        text: "Hello from Atelier",
+        sharedArtwork: {
+          id: sharedPostId.toString(),
+          caption: "A colorful study",
+          artistName: "Illustrator",
+          artistHandle: "@illustrator",
+          likes: 8,
+          comments: 3,
+        },
+      },
+    });
+    expect(threads.updateOne).toHaveBeenLastCalledWith(
+      { _id: threadId },
+      expect.objectContaining({ $addToSet: { unreadBy: "artist-2" } }),
+    );
+    expect(inboxResponse.status).toBe(200);
+    expect(inbox).toMatchObject([
+      { artistId: sender._id.toString(), lastMessage: "Hello from Atelier", unread: true },
+    ]);
+  });
+
+  it("requires authentication before creating a market listing", async () => {
+    authMock.mockResolvedValueOnce(null);
+
+    const response = await createMarketListing(
+      jsonRequest("/api/market", "POST", {}),
+    );
+
+    expect(response.status).toBe(401);
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("rejects market listings without a portfolio post", async () => {
+    const response = await createMarketListing(
+      jsonRequest("/api/market", "POST", {
+        title: "Print",
+        price: "$20",
+        kind: "Print",
+      }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("requires authentication before closing a job listing", async () => {
+    authMock.mockResolvedValueOnce(null);
+
+    const response = await closeJobListing(
+      jsonRequest("/api/jobs/507f1f77bcf86cd799439011", "PATCH", {
+        status: "closed",
+      }),
+      { params: Promise.resolve({ id: "507f1f77bcf86cd799439011" }) },
+    );
+
+    expect(response.status).toBe(401);
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("returns an explicit setup response when MongoDB is not configured", async () => {
+    vi.stubEnv("MONGODB_URI", "");
+
+    const response = await listArtists(
+      new Request("http://localhost/api/artists"),
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: "MongoDB is not configured. Add MONGODB_URI to .env.local.",
+    });
+    expect(auth).not.toHaveBeenCalled();
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("reports MongoDB as available only after a successful ping", async () => {
+    vi.stubEnv("MONGODB_URI", "mongodb://configured.example/atelier");
+    vi.stubEnv("AUTH_GOOGLE_ID", "client-id");
+    vi.stubEnv("AUTH_GOOGLE_SECRET", "client-secret");
+    vi.stubEnv("AUTH_SECRET", "auth-secret");
+    vi.stubEnv("AUTH_URL", "https://atelier.example");
+    vi.stubEnv("NODE_ENV", "production");
+    const database = new MongoClient("mongodb://localhost").db("atelier");
+    const ping = vi.spyOn(database, "command").mockResolvedValue({ ok: 1 });
+    vi.mocked(getDatabase).mockResolvedValue(database);
+
+    const response = await getStatus();
+    const result = await response.json();
+
+    expect(result).toMatchObject({
+      database: true,
+      databaseConfigured: true,
+      googleAuth: true,
+    });
+    expect(ping).toHaveBeenCalledWith({ ping: 1 });
+  });
+
+  it("does not report production Google sign-in as ready without a trusted host", async () => {
+    vi.stubEnv("MONGODB_URI", "mongodb://configured.example/atelier");
+    vi.stubEnv("AUTH_GOOGLE_ID", "client-id");
+    vi.stubEnv("AUTH_GOOGLE_SECRET", "client-secret");
+    vi.stubEnv("AUTH_SECRET", "auth-secret");
+    vi.stubEnv("AUTH_URL", "");
+    vi.stubEnv("AUTH_TRUST_HOST", "");
+    vi.stubEnv("VERCEL", "");
+    vi.stubEnv("CF_PAGES", "");
+    vi.stubEnv("NODE_ENV", "production");
+    const database = new MongoClient("mongodb://localhost").db("atelier");
+    vi.spyOn(database, "command").mockResolvedValue({ ok: 1 });
+    vi.mocked(getDatabase).mockResolvedValue(database);
+
+    const response = await getStatus();
+    const result = await response.json();
+
+    expect(result.googleAuth).toBe(false);
+  });
+
+  it("reports configured but unreachable MongoDB without exposing connection details", async () => {
+    vi.stubEnv("MONGODB_URI", "mongodb://configured.example/atelier");
+    vi.mocked(getDatabase).mockRejectedValue(new Error("private connection detail"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const response = await getStatus();
+    const result = await response.json();
+
+    expect(result).toMatchObject({
+      database: false,
+      databaseConfigured: true,
+    });
+    expect(JSON.stringify(result)).not.toContain("private connection detail");
+    expect(log).toHaveBeenCalledWith(
+      "GET /api/status could not verify MongoDB connectivity",
+      "Error",
+    );
+  });
+});

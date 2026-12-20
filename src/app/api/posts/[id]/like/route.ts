@@ -1,0 +1,50 @@
+import { auth } from "@/lib/auth";
+import { getDatabase } from "@/lib/mongodb";
+import { ObjectId } from "mongodb";
+
+export async function POST(
+  _request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  const session = await auth();
+  if (!session?.user?.id) {
+    return Response.json({ error: "Sign in to like artwork." }, { status: 401 });
+  }
+
+  const { id } = await context.params;
+  if (!ObjectId.isValid(id)) {
+    return Response.json({ error: "This artwork could not be found." }, { status: 404 });
+  }
+
+  try {
+    const db = await getDatabase();
+    const posts = db.collection<{ likedBy?: string[]; likes?: number }>("posts");
+    const postId = new ObjectId(id);
+    const liked = await posts.updateOne(
+      { _id: postId, likedBy: { $ne: session.user.id } },
+      {
+        $addToSet: { likedBy: session.user.id },
+        $inc: { likes: 1 },
+      },
+    );
+    if (liked.matchedCount) return Response.json({ liked: true });
+
+    const unliked = await posts.updateOne(
+      { _id: postId, likedBy: session.user.id },
+      {
+        $pull: { likedBy: session.user.id },
+        $inc: { likes: -1 },
+      },
+    );
+    if (unliked.matchedCount) return Response.json({ liked: false });
+
+    const postExists = await posts.findOne({ _id: postId }, { projection: { _id: 1 } });
+    if (!postExists) {
+      return Response.json({ error: "This artwork could not be found." }, { status: 404 });
+    }
+    return Response.json({ liked: false });
+  } catch (error) {
+    console.error("POST /api/posts/[id]/like failed", error);
+    return Response.json({ error: "Could not update this reaction." }, { status: 503 });
+  }
+}

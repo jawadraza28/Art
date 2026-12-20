@@ -1,0 +1,52 @@
+import { auth } from "@/lib/auth";
+import { getDatabase } from "@/lib/mongodb";
+import { ObjectId } from "mongodb";
+
+export async function POST(
+  _request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  const session = await auth();
+  if (!session?.user?.id) {
+    return Response.json({ error: "Sign in with Google to apply for a job." }, { status: 401 });
+  }
+
+  const { id } = await context.params;
+  if (!ObjectId.isValid(id)) {
+    return Response.json({ error: "This job could not be found." }, { status: 404 });
+  }
+
+  try {
+    const db = await getDatabase();
+    const job = await db.collection("jobs").findOne({ _id: new ObjectId(id), status: "open" });
+    if (!job) {
+      return Response.json({ error: "This job is no longer available." }, { status: 404 });
+    }
+
+    const applications = db.collection("job_applications");
+    await applications.createIndex({ jobId: 1, userId: 1 }, { unique: true });
+    try {
+      await applications.insertOne({
+        jobId: id,
+        userId: session.user.id,
+        applicantName: session.user.name ?? "Artist",
+        applicantEmail: session.user.email ?? "",
+        createdAt: new Date(),
+      });
+    } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === 11000
+      ) {
+        return Response.json({ error: "You have already applied for this job." }, { status: 409 });
+      }
+      throw error;
+    }
+    return Response.json({ message: "Your application has been sent." }, { status: 201 });
+  } catch (error) {
+    console.error("POST /api/jobs/[id]/apply failed", error);
+    return Response.json({ error: "Could not send your application." }, { status: 503 });
+  }
+}
