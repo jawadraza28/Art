@@ -36,7 +36,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { signIn } from "next-auth/react";
+import { getSession, signIn } from "next-auth/react";
 import { normalizePostTags } from "@/lib/content-validation";
 
 type Section = "home" | "explore" | "jobs" | "messages" | "market" | "profile";
@@ -394,12 +394,18 @@ export function ArtistPlatform() {
           setArtists(savedArtists);
 
           if (currentStatus.googleAuth) {
-            const profileResponse = await fetch("/api/profile", { cache: "no-store" });
-            if (profileResponse.ok) {
-              setProfile((await profileResponse.json()) as Profile);
-            } else if (profileResponse.status !== 401) {
-              const result = (await profileResponse.json()) as { error?: string };
-              throw new Error(result.error ?? "Could not load your profile.");
+            const session = await getSession();
+            if (!active) return;
+            if (session?.user) {
+              const profileResponse = await fetch("/api/profile", {
+                cache: "no-store",
+              });
+              if (profileResponse.ok) {
+                setProfile((await profileResponse.json()) as Profile);
+              } else {
+                const result = (await profileResponse.json()) as { error?: string };
+                throw new Error(result.error ?? "Could not load your profile.");
+              }
             }
           }
         }
@@ -2540,24 +2546,48 @@ export function ArtistPlatform() {
                           <button
                             className="shared-artwork-link"
                             type="button"
-                            aria-label={`Preview artwork by ${sharedArtwork.artistName}`}
+                            aria-label={`Open artwork by ${sharedArtwork.artistName}: ${sharedArtwork.caption || "Shared artwork"}`}
                             onClick={() => void openSharedArtwork(sharedArtwork.id)}
                           >
-                            {sharedArtwork.image && (
+                            {sharedArtwork.image ? (
+                              <span className="shared-artwork-media">
                               <Image
                                 src={getDeliveryImageUrl(sharedArtwork.image)}
-                                alt=""
-                                width={80}
-                                height={80}
+                                alt={`Artwork by ${sharedArtwork.artistName}`}
+                                width={640}
+                                height={480}
                                 unoptimized
                               />
+                              </span>
+                            ) : (
+                              <span className="shared-artwork-media shared-artwork-media-empty" aria-hidden="true">
+                                <ImagePlus size={26} />
+                                <span>No image preview</span>
+                              </span>
                             )}
                             <span className="shared-artwork-copy">
-                              <small>{sharedArtwork.artistName} · {sharedArtwork.artistHandle}</small>
-                              <strong>{sharedArtwork.caption || "Shared artwork"}</strong>
-                              <small>
-                                {sharedArtwork.likes} likes · {sharedArtwork.comments} comments · Preview
-                              </small>
+                              <span className="shared-artwork-artist">
+                                <Avatar
+                                  src={sharedArtwork.artistAvatar || undefined}
+                                  name={sharedArtwork.artistName}
+                                  size="small"
+                                />
+                                <span className="shared-artwork-identity">
+                                  <strong>{sharedArtwork.artistName}</strong>
+                                  <small>{sharedArtwork.artistHandle}</small>
+                                </span>
+                              </span>
+                              <strong className="shared-artwork-caption">
+                                {sharedArtwork.caption || "Shared artwork"}
+                              </strong>
+                              <span className="shared-artwork-footer">
+                                <small>
+                                  {sharedArtwork.likes} likes · {sharedArtwork.comments} comments
+                                </small>
+                                <span>
+                                  View artwork <ArrowUpRight size={13} />
+                                </span>
+                              </span>
                             </span>
                           </button>
                         )}
