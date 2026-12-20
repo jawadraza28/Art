@@ -114,3 +114,5 @@ npm audit --omit=dev
 The automated tests cover content URL validation, Cloudinary account matching, tags, profile handles, MongoDB health reporting, and API authentication/validation responses. Google OAuth consent and Cloudinary uploads still need end-to-end testing in a private development deployment before launch.
 
 Free hosting, MongoDB, and image-storage quotas are useful for early testing but are not a guarantee of zero cost at scale. A domain is only a web address; hosting and image storage have separate plans and limits.
+#   A r t  
+ 
