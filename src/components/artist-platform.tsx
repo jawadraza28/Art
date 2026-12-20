@@ -264,10 +264,12 @@ function SignInForm({
   status,
   showToast,
   secondary = false,
+  compact = false,
 }: {
   status: AppStatus;
   showToast: (message: string, error?: boolean) => void;
   secondary?: boolean;
+  compact?: boolean;
 }) {
   async function submitSignIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -300,7 +302,7 @@ function SignInForm({
         type="submit"
       >
         <UserRound size={15} />
-        <span>Sign in with Google</span>
+        <span>{compact ? "Sign in" : "Sign in with Google"}</span>
       </button>
     </form>
   );
@@ -1142,6 +1144,11 @@ export function ArtistPlatform() {
     if (section === "messages" && activeConversation?.id === conversation.id) return;
     shouldAutoScrollMessagesRef.current = true;
     setActiveConversation(conversation);
+    setConversations((current) =>
+      current.map((item) =>
+        item.id === conversation.id ? { ...item, unread: false } : item,
+      ),
+    );
     setDirectMessages([]);
     setDirectMessageText("");
     setPendingSharedPost(null);
@@ -2770,13 +2777,22 @@ export function ArtistPlatform() {
               </a>
             )}
           </div>
-          <button
-            className="secondary-button profile-edit"
-            type="button"
-            onClick={openProfileEditor}
-          >
-            <Settings2 size={14} /> Edit profile
-          </button>
+          <div className="profile-account-actions">
+            <button
+              className="secondary-button profile-edit"
+              type="button"
+              onClick={openProfileEditor}
+            >
+              <Settings2 size={14} /> Edit profile
+            </button>
+            <button
+              className="secondary-button profile-sign-out"
+              type="button"
+              onClick={() => void signOut()}
+            >
+              <LogOut size={14} /> Sign out
+            </button>
+          </div>
         </div>
         <div className="feed-heading">
           <div className="eyebrow">Your published artwork</div>
@@ -2995,7 +3011,7 @@ export function ArtistPlatform() {
                   </button>
                 </div>
               ) : (
-                <SignInForm status={status} showToast={showToast} />
+                <SignInForm status={status} showToast={showToast} compact />
               )}
             </div>
           </header>

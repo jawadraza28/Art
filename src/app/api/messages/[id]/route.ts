@@ -69,6 +69,14 @@ export async function GET(
       return Response.json({ error: "This artist profile could not be found." }, { status: 404 });
     }
 
+    const senderIds = [...new Set(recentMessages.map((message) => message.senderId))];
+    const senderProfiles = senderIds.length
+      ? await users.find({ googleId: { $in: senderIds } }).toArray()
+      : [];
+    const senderById = new Map(
+      senderProfiles.map((profile) => [profile.googleId, profile]),
+    );
+
     await threads.updateOne(
       { _id: threadId },
       { $pull: { unreadBy: session.user.id } },
@@ -87,22 +95,43 @@ export async function GET(
           .find({ _id: { $in: sharedPostIds.map((postId) => new ObjectId(postId)) } })
           .toArray()
       : [];
+    const sharedArtistIds = [
+      ...new Set(
+        sharedPosts
+          .map((post) => post.userId)
+          .filter((userId): userId is string => typeof userId === "string"),
+      ),
+    ];
+    const sharedArtists = sharedArtistIds.length
+      ? await users.find({ googleId: { $in: sharedArtistIds } }).toArray()
+      : [];
+    const sharedArtistById = new Map(
+      sharedArtists.map((profile) => [profile.googleId, profile]),
+    );
     const sharedPostById = new Map(
-      sharedPosts.map((post) => [
-        post._id.toString(),
-        {
-          id: post._id.toString(),
-          image: post.imageUrl ?? "",
-          caption: post.caption ?? "",
-          artistName: post.userName ?? "Artist",
-          artistHandle: post.userHandle?.startsWith("@")
-            ? post.userHandle
-            : `@${post.userHandle ?? "artist"}`,
-          artistAvatar: post.userImage ?? "",
-          likes: post.likes ?? 0,
-          comments: post.comments ?? 0,
-        },
-      ]),
+      sharedPosts.map((post) => {
+        const currentArtist =
+          typeof post.userId === "string"
+            ? sharedArtistById.get(post.userId)
+            : undefined;
+        return [
+          post._id.toString(),
+          {
+            id: post._id.toString(),
+            image: post.imageUrl ?? "",
+            caption: post.caption ?? "",
+            artistName: currentArtist?.name ?? post.userName ?? "Artist",
+            artistHandle: currentArtist?.handle
+              ? `@${currentArtist.handle}`
+              : post.userHandle?.startsWith("@")
+                ? post.userHandle
+                : `@${post.userHandle ?? "artist"}`,
+            artistAvatar: currentArtist?.image ?? post.userImage ?? "",
+            likes: post.likes ?? 0,
+            comments: post.comments ?? 0,
+          },
+        ] as const;
+      }),
     );
 
     return Response.json({
@@ -116,19 +145,22 @@ export async function GET(
         updatedAt: thread.updatedAt.toISOString(),
         unread: false,
       },
-      messages: recentMessages.reverse().map((message) => ({
-        id: message._id.toString(),
-        senderId: message.senderId,
-        senderName: message.senderName,
-        senderHandle: `@${message.senderHandle.replace(/^@/, "")}`,
-        senderImage: message.senderImage ?? "",
-        text: message.text,
-        createdAt: message.createdAt.toISOString(),
-        isOwn: message.senderId === session.user.id,
-        ...(message.sharedPostId && sharedPostById.has(message.sharedPostId)
-          ? { sharedArtwork: sharedPostById.get(message.sharedPostId) }
-          : {}),
-      })),
+      messages: recentMessages.reverse().map((message) => {
+        const sender = senderById.get(message.senderId);
+        return {
+          id: message._id.toString(),
+          senderId: message.senderId,
+          senderName: sender?.name ?? message.senderName,
+          senderHandle: `@${(sender?.handle ?? message.senderHandle).replace(/^@/, "")}`,
+          senderImage: sender?.image ?? message.senderImage ?? "",
+          text: message.text,
+          createdAt: message.createdAt.toISOString(),
+          isOwn: message.senderId === session.user.id,
+          ...(message.sharedPostId && sharedPostById.has(message.sharedPostId)
+            ? { sharedArtwork: sharedPostById.get(message.sharedPostId) }
+            : {}),
+        };
+      }),
     });
   } catch (error) {
     console.error("GET /api/messages/[id] failed", error);

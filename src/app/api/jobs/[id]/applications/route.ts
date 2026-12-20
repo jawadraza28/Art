@@ -35,8 +35,15 @@ export async function GET(
       ? await db
           .collection("users")
           .find({ googleId: { $in: applicantIds } })
-          .project<{ _id: ObjectId; googleId: string; handle: string; image?: string }>({
+          .project<{
+            _id: ObjectId;
+            googleId: string;
+            name?: string;
+            handle: string;
+            image?: string;
+          }>({
             googleId: 1,
+            name: 1,
             handle: 1,
             image: 1,
           })
@@ -50,7 +57,7 @@ export async function GET(
           id: application._id.toString(),
           userId: application.userId,
           artistId: profile?._id.toString() ?? "",
-          name: application.applicantName,
+          name: profile?.name ?? application.applicantName,
           email: application.applicantEmail,
           handle: profile?.handle ?? "",
           avatar: profile?.image ?? "",

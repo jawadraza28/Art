@@ -4,10 +4,12 @@ import { MongoClient, ObjectId } from "mongodb";
 import { auth } from "@/lib/auth";
 import { getDatabase } from "@/lib/mongodb";
 import { GET as listArtists } from "@/app/api/artists/route";
+import { GET as getJobApplications } from "@/app/api/jobs/[id]/applications/route";
 import { PATCH as closeJobListing } from "@/app/api/jobs/[id]/route";
 import { POST as createMarketListing } from "@/app/api/market/route";
 import { GET as listMessages, POST as createMessage } from "@/app/api/messages/route";
 import { GET as getConversation } from "@/app/api/messages/[id]/route";
+import { GET as getComments } from "@/app/api/posts/[id]/comments/route";
 import { GET as getPosts, POST as createPost } from "@/app/api/posts/route";
 import { GET as getProfile, PATCH as updateProfile } from "@/app/api/profile/route";
 import { GET as getStatus } from "@/app/api/status/route";
@@ -203,6 +205,110 @@ describe("API content validation", () => {
     ]);
   });
 
+  it("uses the current artist identity for existing comments", async () => {
+    const postId = new ObjectId();
+    const commentCursor = {
+      sort: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      toArray: vi.fn().mockResolvedValue([
+        {
+          _id: new ObjectId(),
+          userId: "artist-2",
+          userName: "Google Account Name",
+          userHandle: "google-account",
+          userImage: "https://example.com/google-avatar.jpg",
+          text: "Beautiful work",
+          createdAt: new Date(),
+        },
+      ]),
+    };
+    const authorCursor = {
+      toArray: vi.fn().mockResolvedValue([
+        {
+          googleId: "artist-2",
+          name: "Custom Artist Name",
+          handle: "custom-artist",
+          image: "https://example.com/custom-avatar.jpg",
+        },
+      ]),
+    };
+    const comments = { find: vi.fn(() => commentCursor) };
+    const users = { find: vi.fn(() => authorCursor) };
+    const database = {
+      collection: vi.fn((name: string) => (name === "comments" ? comments : users)),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const response = await getComments(
+      new Request(`http://localhost/api/posts/${postId}/comments`),
+      { params: Promise.resolve({ id: postId.toString() }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([
+      {
+        name: "Custom Artist Name",
+        handle: "@custom-artist",
+        avatar: "https://example.com/custom-avatar.jpg",
+      },
+    ]);
+  });
+
+  it("uses the current artist identity for job applicants", async () => {
+    const jobId = new ObjectId();
+    const applicantId = new ObjectId();
+    const jobs = {
+      findOne: vi.fn().mockResolvedValue({ _id: jobId, userId: "artist-1" }),
+    };
+    const applicationCursor = {
+      sort: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      toArray: vi.fn().mockResolvedValue([
+        {
+          _id: new ObjectId(),
+          userId: "artist-2",
+          applicantName: "Google Account Name",
+          applicantEmail: "artist@example.com",
+          createdAt: new Date(),
+        },
+      ]),
+    };
+    const applications = { find: vi.fn(() => applicationCursor) };
+    const applicantCursor = {
+      project: vi.fn().mockReturnThis(),
+      toArray: vi.fn().mockResolvedValue([
+        {
+          _id: applicantId,
+          googleId: "artist-2",
+          name: "Custom Artist Name",
+          handle: "custom-artist",
+          image: "https://example.com/custom-avatar.jpg",
+        },
+      ]),
+    };
+    const users = { find: vi.fn(() => applicantCursor) };
+    const database = {
+      collection: vi.fn((name: string) =>
+        name === "jobs" ? jobs : name === "job_applications" ? applications : users,
+      ),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const response = await getJobApplications(
+      new Request(`http://localhost/api/jobs/${jobId}/applications`),
+      { params: Promise.resolve({ id: jobId.toString() }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([
+      {
+        name: "Custom Artist Name",
+        handle: "custom-artist",
+        avatar: "https://example.com/custom-avatar.jpg",
+      },
+    ]);
+  });
+
   it("requires authentication before loading direct messages", async () => {
     authMock.mockResolvedValueOnce(null);
 
@@ -228,11 +334,21 @@ describe("API content validation", () => {
     const users = {
       findOne: vi.fn().mockResolvedValue({
         _id: artistId,
-        googleId: "artist-1",
-        name: "Artist One",
-        handle: "artist-one",
+        googleId: "artist-2",
+        name: "Recipient Artist",
+        handle: "recipient-artist",
         image: "",
       }),
+      find: vi.fn(() => ({
+        toArray: vi.fn().mockResolvedValue([
+          {
+            googleId: "artist-1",
+            name: "Custom Artist Name",
+            handle: "custom-artist",
+            image: "https://example.com/custom-avatar.jpg",
+          },
+        ]),
+      })),
     };
     const messages = {
       find: vi.fn(() => ({
@@ -242,8 +358,9 @@ describe("API content validation", () => {
           {
             _id: new ObjectId(),
             senderId: "artist-1",
-            senderName: "Artist One",
-            senderHandle: "artist-one",
+            senderName: "Google Account Name",
+            senderHandle: "google-account",
+            senderImage: "https://example.com/google-avatar.jpg",
             text: "Take a look at this.",
             sharedPostId: postId.toString(),
             createdAt,
@@ -256,9 +373,10 @@ describe("API content validation", () => {
         toArray: vi.fn().mockResolvedValue([
           {
             _id: postId,
-            userName: "Artist One",
-            userHandle: "artist-one",
-            userImage: "https://res.cloudinary.com/atelier/image/upload/avatar.jpg",
+            userId: "artist-1",
+            userName: "Google Account Name",
+            userHandle: "google-account",
+            userImage: "https://example.com/google-avatar.jpg",
             imageUrl: "https://res.cloudinary.com/atelier/image/upload/work.jpg",
             caption: "A finished illustration",
             likes: 12,
@@ -280,19 +398,34 @@ describe("API content validation", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
+      conversation: {
+        id: threadId.toString(),
+      },
       messages: [
         {
+          senderName: "Custom Artist Name",
+          senderHandle: "@custom-artist",
+          senderImage: "https://example.com/custom-avatar.jpg",
           sharedArtwork: {
             id: postId.toString(),
             caption: "A finished illustration",
-            artistName: "Artist One",
-            artistHandle: "@artist-one",
+            artistName: "Custom Artist Name",
+            artistHandle: "@custom-artist",
+            artistAvatar: "https://example.com/custom-avatar.jpg",
             likes: 12,
             comments: 4,
           },
         },
       ],
     });
+    expect(threads.updateOne).toHaveBeenCalledWith(
+      { _id: threadId },
+      { $pull: { unreadBy: "artist-1" } },
+    );
+    expect(threads.updateOne).toHaveBeenCalledWith(
+      { _id: threadId },
+      { $pull: { unreadBy: "artist-1" } },
+    );
   });
 
   it("returns a first-login welcome state only once", async () => {

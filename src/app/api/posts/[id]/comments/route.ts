@@ -19,19 +19,44 @@ export async function GET(
       .sort({ createdAt: -1 })
       .limit(100)
       .toArray();
+    const authorIds = [
+      ...new Set(
+        comments
+          .map((comment) => comment.userId)
+          .filter((userId): userId is string => typeof userId === "string"),
+      ),
+    ];
+    const authors = authorIds.length
+      ? await db
+          .collection<{
+            googleId: string;
+            name?: string;
+            handle?: string;
+            image?: string;
+          }>("users")
+          .find({ googleId: { $in: authorIds } })
+          .toArray()
+      : [];
+    const authorById = new Map(authors.map((author) => [author.googleId, author]));
     return Response.json(
-      comments.map((comment) => ({
-        id: comment._id.toString(),
-        userId: comment.userId,
-        name: comment.userName,
-        handle: comment.userHandle,
-        avatar: comment.userImage ?? "",
-        text: comment.text,
-        createdAt:
-          comment.createdAt instanceof Date
-            ? comment.createdAt.toISOString()
-            : new Date(comment.createdAt).toISOString(),
-      })),
+      comments.map((comment) => {
+        const author =
+          typeof comment.userId === "string"
+            ? authorById.get(comment.userId)
+            : undefined;
+        return {
+          id: comment._id.toString(),
+          userId: comment.userId,
+          name: author?.name ?? comment.userName,
+          handle: author?.handle ? `@${author.handle}` : comment.userHandle,
+          avatar: author?.image ?? comment.userImage ?? "",
+          text: comment.text,
+          createdAt:
+            comment.createdAt instanceof Date
+              ? comment.createdAt.toISOString()
+              : new Date(comment.createdAt).toISOString(),
+        };
+      }),
     );
   } catch (error) {
     console.error("GET /api/posts/[id]/comments failed", error);

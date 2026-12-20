@@ -22,6 +22,12 @@ export async function POST(
     if (!job) {
       return Response.json({ error: "This job is no longer available." }, { status: 404 });
     }
+    const profile = await db
+      .collection<{ name?: string }>("users")
+      .findOne({ googleId: session.user.id });
+    if (!profile) {
+      return Response.json({ error: "Artist profile not found." }, { status: 404 });
+    }
 
     const applications = db.collection("job_applications");
     await applications.createIndex({ jobId: 1, userId: 1 }, { unique: true });
@@ -29,7 +35,7 @@ export async function POST(
       await applications.insertOne({
         jobId: id,
         userId: session.user.id,
-        applicantName: session.user.name ?? "Artist",
+        applicantName: profile.name ?? "Artist",
         applicantEmail: session.user.email ?? "",
         createdAt: new Date(),
       });
