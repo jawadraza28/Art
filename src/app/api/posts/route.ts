@@ -24,6 +24,16 @@ type PostDocument = {
   createdAt: Date;
 };
 
+type ArtistDocument = {
+  _id: ObjectId;
+  googleId: string;
+  name: string;
+  handle: string;
+  image?: string;
+  headline?: string;
+  skills?: string[];
+};
+
 type PostInput = {
   caption?: unknown;
   imageUrl?: unknown;
@@ -39,6 +49,7 @@ function serializePost(
   post: PostDocument,
   userId?: string,
   savedPostIds = new Set<string>(),
+  artist?: ArtistDocument,
 ) {
   if (!post._id) throw new Error("Post document is missing its ID.");
   const seconds = Math.max(
@@ -56,14 +67,16 @@ function serializePost(
 
   return {
     id: post._id.toString(),
-    artistId: post.artistId,
+    artistId: artist?._id.toString() ?? post.artistId,
     userId: post.userId,
-    name: post.userName,
-    handle: post.userHandle.startsWith("@")
-      ? post.userHandle
-      : `@${post.userHandle}`,
-    role: "Artist",
-    avatar: post.userImage ?? "",
+    name: artist?.name ?? post.userName,
+    handle: artist?.handle
+      ? `@${artist.handle}`
+      : post.userHandle.startsWith("@")
+        ? post.userHandle
+        : `@${post.userHandle}`,
+    role: artist?.headline || artist?.skills?.[0] || "Artist",
+    avatar: artist?.image ?? post.userImage ?? "",
     time,
     caption: post.caption,
     image: post.imageUrl,
@@ -95,17 +108,21 @@ export async function GET(request: Request) {
         _id: new ObjectId(postId),
       });
       if (!post) return Response.json({ error: "Artwork not found." }, { status: 404 });
-      const saved = session?.user?.id
-        ? await db.collection<{ postId: string }>("saved_posts").findOne({
-            userId: session.user.id,
-            postId,
-          })
-        : null;
+      const [saved, artist] = await Promise.all([
+        session?.user?.id
+          ? db.collection<{ postId: string }>("saved_posts").findOne({
+              userId: session.user.id,
+              postId,
+            })
+          : null,
+        db.collection<ArtistDocument>("users").findOne({ googleId: post.userId }),
+      ]);
       return Response.json(
         serializePost(
           post,
           session?.user?.id,
           saved ? new Set([postId]) : new Set(),
+          artist ?? undefined,
         ),
       );
     }
@@ -177,8 +194,24 @@ export async function GET(request: Request) {
         : Promise.resolve([]),
     ]);
     const savedPostIds = new Set(savedDocuments.map((item) => item.postId));
+    const artists = documents.length
+      ? await db
+          .collection<ArtistDocument>("users")
+          .find({ googleId: { $in: [...new Set(documents.map((post) => post.userId))] } })
+          .toArray()
+      : [];
+    const artistsByGoogleId = new Map(
+      artists.map((artist) => [artist.googleId, artist]),
+    );
     return Response.json(
-      documents.map((post) => serializePost(post, session?.user?.id, savedPostIds)),
+      documents.map((post) =>
+        serializePost(
+          post,
+          session?.user?.id,
+          savedPostIds,
+          artistsByGoogleId.get(post.userId),
+        ),
+      ),
     );
   } catch (error) {
     console.error("GET /api/posts failed", error);

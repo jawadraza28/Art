@@ -78,9 +78,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 
       if (existing) {
         const hasCustomName =
-          existing.googleName && existing.name !== existing.googleName;
+          existing.name !== (existing.googleName ?? user.name ?? existing.name);
         const hasCustomImage =
-          existing.googleImage && existing.image !== existing.googleImage;
+          Boolean(existing.image) &&
+          existing.image !== (existing.googleImage ?? user.image ?? existing.image);
         await users.updateOne(
           { _id: existing._id },
           {

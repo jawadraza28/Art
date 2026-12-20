@@ -144,6 +144,65 @@ describe("API content validation", () => {
     expect(getDatabase).not.toHaveBeenCalled();
   });
 
+  it("uses the current artist profile identity for artwork cards", async () => {
+    authMock.mockResolvedValueOnce(null);
+    const artistId = new ObjectId();
+    const posts = {
+      find: vi.fn(() => ({
+        sort: vi.fn().mockReturnThis(),
+        limit: vi.fn().mockReturnThis(),
+        toArray: vi.fn().mockResolvedValue([
+          {
+            _id: new ObjectId(),
+            artistId: new ObjectId().toString(),
+            userId: "artist-google-id",
+            userName: "Old display name",
+            userHandle: "old-handle",
+            userImage: "https://example.com/old-avatar.jpg",
+            caption: "A new piece",
+            imageUrl: "https://example.com/artwork.jpg",
+            tags: [],
+            likes: 0,
+            likedBy: [],
+            comments: 0,
+            createdAt: new Date(),
+          },
+        ]),
+      })),
+    };
+    const users = {
+      find: vi.fn(() => ({
+        toArray: vi.fn().mockResolvedValue([
+          {
+            _id: artistId,
+            googleId: "artist-google-id",
+            name: "Current artist name",
+            handle: "current-handle",
+            image: "https://example.com/current-avatar.jpg",
+            headline: "Illustrator",
+          },
+        ]),
+      })),
+    };
+    const database = {
+      collection: vi.fn((name: string) => (name === "posts" ? posts : users)),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const response = await getPosts(new Request("http://localhost/api/posts"));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([
+      {
+        artistId: artistId.toString(),
+        name: "Current artist name",
+        handle: "@current-handle",
+        role: "Illustrator",
+        avatar: "https://example.com/current-avatar.jpg",
+      },
+    ]);
+  });
+
   it("requires authentication before loading direct messages", async () => {
     authMock.mockResolvedValueOnce(null);
 

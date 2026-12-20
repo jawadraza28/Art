@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import {
+  ArrowLeft,
   ArrowDownWideNarrow,
   ArrowRight,
   ArrowUpRight,
@@ -331,6 +332,8 @@ export function ArtistPlatform() {
   >({});
   const [selectedArtist, setSelectedArtist] = useState<Artist | null>(null);
   const [selectedArtistPosts, setSelectedArtistPosts] = useState<Post[]>([]);
+  const [selectedArtistLoading, setSelectedArtistLoading] = useState(false);
+  const selectedArtistRequestIdRef = useRef(0);
   const [avatarPreview, setAvatarPreview] = useState<{ src: string; name: string } | null>(null);
   const [activeConversation, setActiveConversation] = useState<Conversation | null>(null);
   const [directMessages, setDirectMessages] = useState<DirectMessage[]>([]);
@@ -992,6 +995,13 @@ export function ArtistPlatform() {
     }
   }
 
+  function closeArtistProfile() {
+    selectedArtistRequestIdRef.current += 1;
+    setSelectedArtist(null);
+    setSelectedArtistPosts([]);
+    setSelectedArtistLoading(false);
+  }
+
   function updatePostViews(postId: string, update: (post: Post) => Post) {
     setPosts((current) =>
       current.map((post) => (post.id === postId ? update(post) : post)),
@@ -1122,18 +1132,29 @@ export function ArtistPlatform() {
     setMessagesLoading(true);
     setPendingSharedPost(sharedPost);
     setSharePostFor(null);
-    setSelectedArtist(null);
+    closeArtistProfile();
     setSection("messages");
     setSearch("");
   }
 
   function openInboxConversation(conversation: Conversation) {
     setNotificationsOpen(false);
+    if (section === "messages" && activeConversation?.id === conversation.id) return;
     shouldAutoScrollMessagesRef.current = true;
     setActiveConversation(conversation);
     setDirectMessages([]);
+    setDirectMessageText("");
     setPendingSharedPost(null);
     navigate("messages");
+  }
+
+  function returnToInbox() {
+    shouldAutoScrollMessagesRef.current = true;
+    setActiveConversation(null);
+    setDirectMessages([]);
+    setDirectMessageText("");
+    setPendingSharedPost(null);
+    setMessagesLoading(false);
   }
 
   async function sendDirectMessage(event: FormEvent<HTMLFormElement>) {
@@ -1572,8 +1593,10 @@ export function ArtistPlatform() {
   }
 
   async function openArtistProfile(artist: Artist) {
+    const requestId = ++selectedArtistRequestIdRef.current;
     setSelectedArtist(artist);
     setSelectedArtistPosts([]);
+    setSelectedArtistLoading(true);
     try {
       const response = await fetch(`/api/artists/${artist.id}`, {
         cache: "no-store",
@@ -1586,11 +1609,17 @@ export function ArtistPlatform() {
           "error" in result ? result.error ?? "Could not load artist." : "Could not load artist.",
         );
       }
+      if (requestId !== selectedArtistRequestIdRef.current) return;
       setSelectedArtist(result.profile);
       setSelectedArtistPosts(result.posts);
     } catch (error) {
-      setSelectedArtist(null);
+      if (requestId !== selectedArtistRequestIdRef.current) return;
+      closeArtistProfile();
       showToast(error instanceof Error ? error.message : "Could not load artist.", true);
+    } finally {
+      if (requestId === selectedArtistRequestIdRef.current) {
+        setSelectedArtistLoading(false);
+      }
     }
   }
 
@@ -1769,6 +1798,17 @@ export function ArtistPlatform() {
     }
   }
 
+  function openPostArtistProfile(post: Post) {
+    if (!post.artistId) return;
+    void openArtistProfile({
+      id: post.artistId,
+      name: post.name,
+      handle: post.handle,
+      role: post.role,
+      avatar: post.avatar,
+    });
+  }
+
   function renderPost(post: Post, index: number) {
     const dimensions = artworkDimensions[post.id];
     return (
@@ -1779,22 +1819,25 @@ export function ArtistPlatform() {
         style={{ "--delay": `${Math.min(index, 4) * 55}ms` } as React.CSSProperties}
       >
         <div className="post-head">
-          <Avatar src={post.avatar || undefined} name={post.name} />
+          {post.artistId ? (
+            <button
+              className="post-avatar-link"
+              type="button"
+              aria-label={`View ${post.name}'s profile`}
+              onClick={() => openPostArtistProfile(post)}
+            >
+              <Avatar src={post.avatar || undefined} name={post.name} />
+            </button>
+          ) : (
+            <Avatar src={post.avatar || undefined} name={post.name} />
+          )}
           <div className="post-author">
             <strong>
               {post.artistId ? (
                 <button
                   className="artist-post-link"
                   type="button"
-                  onClick={() =>
-                    void openArtistProfile({
-                      id: post.artistId!,
-                      name: post.name,
-                      handle: post.handle,
-                      role: post.role,
-                      avatar: post.avatar,
-                    })
-                  }
+                  onClick={() => openPostArtistProfile(post)}
                 >
                   {post.name}
                 </button>
@@ -2456,13 +2499,17 @@ export function ArtistPlatform() {
         .includes(search.trim().toLowerCase()),
     );
     return (
-      <section className="section-page">
+      <section
+        className={`section-page messages-page ${activeConversation ? "conversation-open" : ""}`}
+      >
         <div className="section-intro">
           <div className="eyebrow">Good conversations make good work</div>
           <h1 className="serif">Your messages</h1>
           <p>Message artists, discuss opportunities, and share artwork privately.</p>
         </div>
-        <div className="messages-layout">
+        <div
+          className={`messages-layout ${activeConversation ? "has-active-conversation" : ""}`}
+        >
           <aside className="conversation-list" aria-label="Conversations">
             <div className="conversation-list-heading">
               <strong>Inbox</strong>
@@ -2482,12 +2529,7 @@ export function ArtistPlatform() {
                   className={`conversation-row ${activeConversation?.id === conversation.id ? "active" : ""}`}
                   key={conversation.id}
                   type="button"
-                  onClick={() => {
-                    shouldAutoScrollMessagesRef.current = true;
-                    setActiveConversation(conversation);
-                    setPendingSharedPost(null);
-                    setDirectMessages([]);
-                  }}
+                  onClick={() => openInboxConversation(conversation)}
                 >
                   <Avatar src={conversation.avatar || undefined} name={conversation.name} size="small" />
                   <span className="conversation-row-copy">
@@ -2508,6 +2550,15 @@ export function ArtistPlatform() {
             {activeConversation ? (
               <>
                 <header className="message-panel-header">
+                  <button
+                    className="message-back-button"
+                    type="button"
+                    onClick={returnToInbox}
+                    aria-label="Back to inbox"
+                  >
+                    <ArrowLeft size={16} />
+                    <span>Inbox</span>
+                  </button>
                   <Avatar src={activeConversation.avatar || undefined} name={activeConversation.name} size="small" />
                   <span className="message-panel-artist-copy">
                     <strong>{activeConversation.name}</strong>
@@ -3746,7 +3797,7 @@ export function ArtistPlatform() {
           className="modal-backdrop"
           role="presentation"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setSelectedArtist(null);
+            if (event.target === event.currentTarget) closeArtistProfile();
           }}
         >
           <section
@@ -3754,8 +3805,9 @@ export function ArtistPlatform() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="artist-profile-title"
+            aria-busy={selectedArtistLoading}
           >
-            <div className="modal-header">
+            <div className="modal-header artist-profile-hero">
               <div className="artist-profile-heading">
                 <button
                   className="profile-avatar-button"
@@ -3778,7 +3830,10 @@ export function ArtistPlatform() {
                 <div>
                   <div className="eyebrow">Artist profile</div>
                   <h2 id="artist-profile-title">{selectedArtist.name}</h2>
-                  <span>{selectedArtist.handle}{selectedArtist.location ? ` · ${selectedArtist.location}` : ""}</span>
+                  <span className="artist-profile-handle">
+                    {selectedArtist.handle}
+                    {selectedArtist.location ? ` · ${selectedArtist.location}` : ""}
+                  </span>
                   {selectedArtist.headline && (
                     <span className="artist-profile-headline">{selectedArtist.headline}</span>
                   )}
@@ -3790,40 +3845,52 @@ export function ArtistPlatform() {
               <button
                 className="modal-close"
                 type="button"
-                onClick={() => setSelectedArtist(null)}
+                onClick={closeArtistProfile}
                 aria-label="Close artist profile"
               >
                 <X size={17} />
               </button>
             </div>
             {selectedArtist.bio && <p className="profile-bio">{selectedArtist.bio}</p>}
-            <div className="artist-profile-details">
-              {selectedArtist.availableForWork && (
-                <span className="availability">Available for work</span>
-              )}
-              {selectedArtist.website && (
-                <a
-                  className="profile-website"
-                  href={selectedArtist.website}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Visit website <ArrowUpRight size={13} />
-                </a>
-              )}
-            </div>
+            {(selectedArtist.availableForWork || selectedArtist.website) && (
+              <div className="artist-profile-details">
+                {selectedArtist.availableForWork && (
+                  <span className="availability">Available for work</span>
+                )}
+                {selectedArtist.website && (
+                  <a
+                    className="profile-website"
+                    href={selectedArtist.website}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Visit website <ArrowUpRight size={13} />
+                  </a>
+                )}
+              </div>
+            )}
             {!!selectedArtist.skills?.length && (
               <div className="post-tags">
                 {selectedArtist.skills.map((skill) => <span className="tag" key={skill}>{skill}</span>)}
               </div>
             )}
-            <div className="artist-profile-actions">
-              <span>{selectedArtist.followerCount ?? 0} followers</span>
-              {profile && !selectedArtist.isOwn && (
+            <div className="artist-profile-stats" aria-live="polite">
+              <span>
+                <strong>{selectedArtistLoading ? "—" : selectedArtist.followerCount ?? 0}</strong>
+                Followers
+              </span>
+              <span>
+                <strong>{selectedArtistLoading ? "—" : selectedArtistPosts.length}</strong>
+                Artworks
+              </span>
+            </div>
+            {profile && !selectedArtist.isOwn && (
+              <div className="artist-profile-actions">
                 <div className="artist-profile-actions-buttons">
                   <button
                     className="secondary-button"
                     type="button"
+                    disabled={selectedArtistLoading}
                     onClick={() => openConversation(selectedArtist)}
                   >
                     <MessageCircle size={14} /> Message
@@ -3831,16 +3898,34 @@ export function ArtistPlatform() {
                   <button
                     className="secondary-button"
                     type="button"
+                    disabled={selectedArtistLoading}
                     onClick={() => void toggleFollow(selectedArtist)}
                   >
                     {selectedArtist.following ? "Following" : "Follow artist"}
                   </button>
                 </div>
+              </div>
+            )}
+            <div className="artist-profile-gallery-heading">
+              <h3>Portfolio</h3>
+              {!selectedArtistLoading && (
+                <span>
+                  {selectedArtistPosts.length}{" "}
+                  {selectedArtistPosts.length === 1 ? "artwork" : "artworks"}
+                </span>
               )}
             </div>
-            <div className="feed-list artist-profile-posts">
-              {selectedArtistPosts.map(renderPost)}
-              {!selectedArtistPosts.length && (
+            <div
+              className="feed-list artist-profile-posts"
+              aria-busy={selectedArtistLoading}
+            >
+              {selectedArtistLoading ? (
+                <div className="artist-profile-loading" role="status">
+                  <span>Loading profile and artwork…</span>
+                </div>
+              ) : selectedArtistPosts.length ? (
+                selectedArtistPosts.map(renderPost)
+              ) : (
                 <p className="comment-empty">This artist hasn’t published artwork yet.</p>
               )}
             </div>
