@@ -4,6 +4,7 @@ import {
   isConfiguredCloudinaryImageUrl,
   normalizePostTags,
 } from "@/lib/content-validation";
+import { getBlockedUserIds, usersBlockEachOther } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
 
@@ -108,6 +109,12 @@ export async function GET(request: Request) {
         _id: new ObjectId(postId),
       });
       if (!post) return Response.json({ error: "Artwork not found." }, { status: 404 });
+      if (
+        session?.user?.id &&
+        (await usersBlockEachOther(db, session.user.id, post.userId))
+      ) {
+        return Response.json({ error: "Artwork not found." }, { status: 404 });
+      }
       const [saved, artist] = await Promise.all([
         session?.user?.id
           ? db.collection<{ postId: string }>("saved_posts").findOne({
@@ -134,6 +141,12 @@ export async function GET(request: Request) {
     }
 
     const filters: Record<string, unknown>[] = [];
+    if (session?.user?.id) {
+      const blockedUserIds = await getBlockedUserIds(db, session.user.id);
+      if (blockedUserIds.length) {
+        filters.push({ userId: { $nin: blockedUserIds } });
+      }
+    }
     if (query) {
       const searchTerms = [
         ...new Set([

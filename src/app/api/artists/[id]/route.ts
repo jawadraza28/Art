@@ -18,7 +18,25 @@ export async function GET(
       return Response.json({ error: "Artist profile not found." }, { status: 404 });
     }
 
-    const posts = await db
+    const blockedByViewer = session?.user?.id
+      ? await db.collection("blocks").findOne({
+          blockerId: session.user.id,
+          blockedId: artist.googleId,
+        })
+      : null;
+    if (
+      session?.user?.id &&
+      (await db.collection("blocks").findOne({
+        blockerId: artist.googleId,
+        blockedId: session.user.id,
+      }))
+    ) {
+      return Response.json({ error: "Artist profile not found." }, { status: 404 });
+    }
+
+    const posts = blockedByViewer
+      ? []
+      : await db
       .collection("posts")
       .find({ userId: artist.googleId })
       .sort({ createdAt: -1 })
@@ -50,6 +68,7 @@ export async function GET(
         following: Boolean(
           session?.user?.id && artist.followerIds?.includes(session.user.id),
         ),
+        blockedByMe: Boolean(blockedByViewer),
         isOwn: Boolean(session?.user?.id && artist.googleId === session.user.id),
       },
       posts: posts.map((post) => ({

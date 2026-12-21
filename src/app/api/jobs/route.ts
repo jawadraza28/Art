@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { getBlockedUserIds } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 import { type Filter, ObjectId } from "mongodb";
 
@@ -62,6 +63,10 @@ export async function GET(request: Request) {
   try {
     const [session, db] = await Promise.all([auth(), getDatabase()]);
     const filter: Filter<JobDocument> = { status: "open" };
+    if (session?.user?.id) {
+      const blockedUserIds = await getBlockedUserIds(db, session.user.id);
+      if (blockedUserIds.length) filter.userId = { $nin: blockedUserIds };
+    }
     if (query) {
       filter.$or = [
         { title: { $regex: escapeRegex(query), $options: "i" } },

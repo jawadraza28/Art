@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { usersBlockEachOther } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 import { createActivityNotification } from "@/lib/notifications";
 import { ObjectId } from "mongodb";
@@ -25,6 +26,13 @@ export async function POST(
       userId?: string;
     }>("posts");
     const postId = new ObjectId(id);
+    const post = await posts.findOne({ _id: postId }, { projection: { userId: 1 } });
+    if (!post) {
+      return Response.json({ error: "This artwork could not be found." }, { status: 404 });
+    }
+    if (post.userId && await usersBlockEachOther(db, session.user.id, post.userId)) {
+      return Response.json({ error: "You cannot react to this artwork." }, { status: 403 });
+    }
     const liked = await posts.updateOne(
       { _id: postId, likedBy: { $ne: session.user.id } },
       {
@@ -33,7 +41,6 @@ export async function POST(
       },
     );
     if (liked.matchedCount) {
-      const post = await posts.findOne({ _id: postId }, { projection: { userId: 1 } });
       if (post?.userId) {
         await createActivityNotification(db, {
           type: "like",

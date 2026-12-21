@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { usersBlockEachOther } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
 
@@ -44,6 +45,9 @@ export async function GET(
 
     const otherId = thread.participantIds.find((participant) => participant !== session.user.id);
     if (!otherId) {
+      return Response.json({ error: "This conversation could not be found." }, { status: 404 });
+    }
+    if (await usersBlockEachOther(db, session.user.id, otherId)) {
       return Response.json({ error: "This conversation could not be found." }, { status: 404 });
     }
     const users = db.collection<UserDocument>("users");

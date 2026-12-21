@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { isAdminEmail } from "@/lib/admin";
 import {
   isConfiguredCloudinaryImageUrl,
   isValidWebsiteUrl,
@@ -26,7 +27,11 @@ type ArtistProfile = {
   welcomePending?: boolean;
 };
 
-function presentProfile(profile: ArtistProfile, isNewUser = false) {
+function presentProfile(
+  profile: ArtistProfile,
+  isNewUser = false,
+  isAdmin = false,
+) {
   return {
     id: profile._id.toString(),
     name: profile.name,
@@ -43,6 +48,7 @@ function presentProfile(profile: ArtistProfile, isNewUser = false) {
     availableForWork: Boolean(profile.availableForWork),
     followerCount: profile.followerIds?.length ?? 0,
     isNewUser,
+    isAdmin,
   };
 }
 
@@ -64,7 +70,13 @@ export async function GET() {
     if (!profile) {
       return Response.json({ error: "Artist profile not found." }, { status: 404 });
     }
-    return Response.json(presentProfile(profile, firstVisit?.welcomePending === true));
+    return Response.json(
+      presentProfile(
+        profile,
+        firstVisit?.welcomePending === true,
+        isAdminEmail(session.user.email),
+      ),
+    );
   } catch (error) {
     console.error("GET /api/profile failed", error);
     return Response.json({ error: "Could not load your profile." }, { status: 503 });
@@ -218,7 +230,9 @@ export async function PATCH(request: Request) {
         ),
       ]);
     }
-    return Response.json(presentProfile(profile));
+    return Response.json(
+      presentProfile(profile, false, isAdminEmail(session.user.email)),
+    );
   } catch (error) {
     if (
       error &&

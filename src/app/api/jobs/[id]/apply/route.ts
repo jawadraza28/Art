@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { usersBlockEachOther } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 import { createActivityNotification } from "@/lib/notifications";
 import { ObjectId } from "mongodb";
@@ -22,6 +23,9 @@ export async function POST(
     const job = await db.collection("jobs").findOne({ _id: new ObjectId(id), status: "open" });
     if (!job) {
       return Response.json({ error: "This job is no longer available." }, { status: 404 });
+    }
+    if (await usersBlockEachOther(db, session.user.id, job.userId)) {
+      return Response.json({ error: "You cannot apply to this job." }, { status: 403 });
     }
     const profile = await db
       .collection<{ name?: string }>("users")

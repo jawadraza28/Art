@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { usersBlockEachOther } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 import { createActivityNotification } from "@/lib/notifications";
 import { ObjectId } from "mongodb";
@@ -30,6 +31,9 @@ export async function POST(
     }
     if (target.googleId === session.user.id) {
       return Response.json({ error: "You cannot follow your own profile." }, { status: 400 });
+    }
+    if (await usersBlockEachOther(db, session.user.id, target.googleId)) {
+      return Response.json({ error: "You cannot follow this artist." }, { status: 403 });
     }
 
     const followed = await users.updateOne(

@@ -13,6 +13,11 @@ import { GET as getActivityNotifications } from "@/app/api/notifications/route";
 import { PATCH as markNotificationRead } from "@/app/api/notifications/[id]/route";
 import { GET as getComments } from "@/app/api/posts/[id]/comments/route";
 import {
+  DELETE as unblockArtist,
+  POST as blockArtist,
+} from "@/app/api/artists/[id]/block/route";
+import { GET as listModerationReports } from "@/app/api/admin/reports/route";
+import {
   DELETE as deletePost,
   PATCH as updatePost,
 } from "@/app/api/posts/[id]/route";
@@ -220,6 +225,65 @@ describe("API content validation", () => {
     expect(reports.updateOne).toHaveBeenCalledTimes(1);
   });
 
+  it("blocks and unblocks an artist while removing their mutual follow relationship", async () => {
+    const artistId = new ObjectId();
+    const users = {
+      findOne: vi.fn().mockResolvedValue({ googleId: "artist-2" }),
+      updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
+    };
+    const blocks = {
+      updateOne: vi.fn().mockResolvedValue({ upsertedCount: 1 }),
+      deleteOne: vi.fn().mockResolvedValue({ deletedCount: 1 }),
+    };
+    const database = {
+      collection: vi.fn((name: string) => (name === "users" ? users : blocks)),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+    const context = { params: Promise.resolve({ id: artistId.toString() }) };
+
+    const blockedResponse = await blockArtist(
+      new Request(`http://localhost/api/artists/${artistId}/block`, { method: "POST" }),
+      context,
+    );
+    expect(blockedResponse.status).toBe(200);
+    expect(await blockedResponse.json()).toEqual({ blocked: true });
+    expect(blocks.updateOne).toHaveBeenCalledWith(
+      { _id: "artist-1:artist-2" },
+      {
+        $setOnInsert: {
+          blockerId: "artist-1",
+          blockedId: "artist-2",
+          createdAt: expect.any(Date),
+        },
+      },
+      { upsert: true },
+    );
+    expect(users.updateOne).toHaveBeenCalledTimes(2);
+
+    const unblockedResponse = await unblockArtist(
+      new Request(`http://localhost/api/artists/${artistId}/block`, { method: "DELETE" }),
+      context,
+    );
+    expect(unblockedResponse.status).toBe(200);
+    expect(await unblockedResponse.json()).toEqual({ blocked: false });
+    expect(blocks.deleteOne).toHaveBeenCalledWith({
+      blockerId: "artist-1",
+      blockedId: "artist-2",
+    });
+  });
+
+  it("does not grant moderation access unless the email is allowlisted", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "moderator@example.com");
+
+    const response = await listModerationReports();
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: "Moderator access is required.",
+    });
+    expect(getDatabase).not.toHaveBeenCalled();
+  });
+
   it("rejects a profile image hosted outside the configured Cloudinary account", async () => {
     vi.stubEnv("CLOUDINARY_CLOUD_NAME", "atelier");
     const database = new MongoClient("mongodb://localhost").db("atelier");
@@ -359,8 +423,20 @@ describe("API content validation", () => {
     };
     const comments = { find: vi.fn(() => commentCursor) };
     const users = { find: vi.fn(() => authorCursor) };
+    const posts = {
+      findOne: vi.fn().mockResolvedValue({ userId: "artist-3" }),
+    };
+    const blocks = { findOne: vi.fn().mockResolvedValue(null) };
     const database = {
-      collection: vi.fn((name: string) => (name === "comments" ? comments : users)),
+      collection: vi.fn((name: string) =>
+        name === "comments"
+          ? comments
+          : name === "posts"
+            ? posts
+            : name === "blocks"
+              ? blocks
+              : users,
+      ),
     };
     vi.mocked(getDatabase).mockResolvedValue(database as never);
 
@@ -633,7 +709,8 @@ describe("API content validation", () => {
         ]),
       })),
     };
-    const collections = { message_threads: threads, users, messages, posts };
+    const blocks = { findOne: vi.fn().mockResolvedValue(null) };
+    const collections = { message_threads: threads, users, messages, posts, blocks };
     const database = {
       collection: vi.fn((name: keyof typeof collections) => collections[name]),
     };
@@ -872,7 +949,11 @@ describe("API content validation", () => {
       createIndex: vi.fn().mockResolvedValue("threadId_1_createdAt_-1"),
       insertOne: vi.fn().mockResolvedValue({ insertedId: insertedMessageId }),
     };
-    const collections = { users, message_threads: threads, messages, posts };
+    const blocks = {
+      findOne: vi.fn().mockResolvedValue(null),
+      find: vi.fn(() => ({ toArray: vi.fn().mockResolvedValue([]) })),
+    };
+    const collections = { users, message_threads: threads, messages, posts, blocks };
     const database = {
       collection: vi.fn((name: keyof typeof collections) => collections[name]),
     };

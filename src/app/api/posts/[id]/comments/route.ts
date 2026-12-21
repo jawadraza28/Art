@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { usersBlockEachOther } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 import { createActivityNotification } from "@/lib/notifications";
 import { ObjectId } from "mongodb";
@@ -13,7 +14,16 @@ export async function GET(
   }
 
   try {
-    const db = await getDatabase();
+    const [session, db] = await Promise.all([auth(), getDatabase()]);
+    if (session?.user?.id) {
+      const post = await db.collection<{ userId: string }>("posts").findOne({
+        _id: new ObjectId(id),
+      });
+      if (!post) return Response.json({ error: "Artwork not found." }, { status: 404 });
+      if (await usersBlockEachOther(db, session.user.id, post.userId)) {
+        return Response.json({ error: "Artwork not found." }, { status: 404 });
+      }
+    }
     const comments = await db
       .collection("comments")
       .find({ postId: id })
@@ -94,8 +104,13 @@ export async function POST(
 
   try {
     const db = await getDatabase();
-    const post = await db.collection("posts").findOne({ _id: new ObjectId(id) });
+    const post = await db
+      .collection<{ userId: string }>("posts")
+      .findOne({ _id: new ObjectId(id) });
     if (!post) return Response.json({ error: "Artwork not found." }, { status: 404 });
+    if (await usersBlockEachOther(db, session.user.id, post.userId)) {
+      return Response.json({ error: "You cannot comment on this artwork." }, { status: 403 });
+    }
 
     const profile = await db
       .collection("users")

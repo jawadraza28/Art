@@ -23,6 +23,7 @@ import {
   Plus,
   Search,
   Send,
+  ShieldAlert,
   Settings2,
   Shapes,
   Sparkles,
@@ -40,7 +41,14 @@ import {
 import { getSession, signIn } from "next-auth/react";
 import { normalizePostTags } from "@/lib/content-validation";
 
-type Section = "home" | "explore" | "jobs" | "messages" | "market" | "profile";
+type Section =
+  | "home"
+  | "explore"
+  | "jobs"
+  | "messages"
+  | "market"
+  | "profile"
+  | "moderation";
 type FeedTab = "For you" | "Following" | "Latest" | "Saved";
 type ExploreContent = "all" | "artwork" | "artists";
 type ExploreSort = "popular" | "latest";
@@ -165,6 +173,7 @@ type Artist = {
   availableForWork?: boolean;
   followerCount?: number;
   isOwn?: boolean;
+  blockedByMe?: boolean;
 };
 
 type Profile = {
@@ -183,6 +192,29 @@ type Profile = {
   availableForWork: boolean;
   followerCount: number;
   isNewUser?: boolean;
+  isAdmin?: boolean;
+};
+
+type BlockedArtist = {
+  id: string;
+  name: string;
+  handle: string;
+  avatar: string;
+  role: string;
+  blockedByMe: true;
+};
+
+type ModerationReport = {
+  id: string;
+  postId: string;
+  reason: string;
+  createdAt: string;
+  reporter: string;
+  artist: string;
+  artistHandle: string;
+  image: string;
+  caption: string;
+  postAvailable: boolean;
 };
 
 type Comment = {
@@ -250,6 +282,7 @@ const navigation: { id: Section; label: string; icon: typeof Compass }[] = [
   { id: "messages", label: "Messages", icon: MessageCircle },
   { id: "market", label: "Art market", icon: Palette },
   { id: "profile", label: "My portfolio", icon: UserRound },
+  { id: "moderation", label: "Moderation", icon: ShieldAlert },
 ];
 
 function Avatar({
@@ -341,6 +374,10 @@ export function ArtistPlatform() {
   const [posts, setPosts] = useState<Post[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [artists, setArtists] = useState<Artist[]>([]);
+  const [blockedArtists, setBlockedArtists] = useState<BlockedArtist[]>([]);
+  const [moderationReports, setModerationReports] = useState<ModerationReport[]>([]);
+  const [moderationLoading, setModerationLoading] = useState(false);
+  const [moderationError, setModerationError] = useState("");
   const [marketListings, setMarketListings] = useState<MarketListing[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activityNotifications, setActivityNotifications] = useState<ActivityNotification[]>([]);
@@ -387,7 +424,7 @@ export function ArtistPlatform() {
   const [marketListingOpen, setMarketListingOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [infoDialog, setInfoDialog] = useState<
-    "about" | "guidelines" | "privacy" | null
+    "about" | "guidelines" | null
   >(null);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(
     null,
@@ -508,6 +545,7 @@ export function ArtistPlatform() {
     };
   }, [
     artists,
+    blockedArtists,
     exploreSort,
     feedTab,
     profile,
@@ -543,7 +581,79 @@ export function ArtistPlatform() {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [search, section, status.database, statusLoaded]);
+  }, [blockedArtists, search, section, status.database, statusLoaded]);
+
+  const profileId = profile?.id;
+
+  useEffect(() => {
+    if (!profileId) return;
+    let active = true;
+    void fetch("/api/blocks", { cache: "no-store" })
+      .then(async (response) => {
+        const result = (await response.json()) as
+          | Omit<BlockedArtist, "role" | "blockedByMe">[]
+          | { error?: string };
+        if (!response.ok || !Array.isArray(result)) {
+          throw new Error(
+            !Array.isArray(result)
+              ? result.error ?? "Could not load blocked artists."
+              : "Could not load blocked artists.",
+          );
+        }
+        if (active) {
+          setBlockedArtists(
+            result.map((artist) => ({
+              ...artist,
+              role: "Artist",
+              blockedByMe: true,
+            })),
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          showToast(
+            error instanceof Error ? error.message : "Could not load blocked artists.",
+            true,
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [profileId]);
+
+  useEffect(() => {
+    if (section !== "moderation" || !profile?.isAdmin) return;
+    let active = true;
+    void fetch("/api/admin/reports", { cache: "no-store" })
+      .then(async (response) => {
+        const result = (await response.json()) as
+          | ModerationReport[]
+          | { error?: string };
+        if (!response.ok || !Array.isArray(result)) {
+          throw new Error(
+            !Array.isArray(result)
+              ? result.error ?? "Could not load reports."
+              : "Could not load reports.",
+          );
+        }
+        if (active) setModerationReports(result);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setModerationError(
+            error instanceof Error ? error.message : "Could not load reports.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setModerationLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile?.isAdmin, section]);
 
   useEffect(() => {
     if (!statusLoaded || !status.database || section !== "jobs") return;
@@ -1094,6 +1204,10 @@ export function ArtistPlatform() {
 
   function navigate(nextSection: Section) {
     setNotificationsOpen(false);
+    if (nextSection === "moderation") {
+      setModerationLoading(true);
+      setModerationError("");
+    }
     setSection(nextSection);
     setSearch("");
     setMessagesLoading(Boolean(profile && status.database && nextSection === "messages"));
@@ -1546,6 +1660,206 @@ export function ArtistPlatform() {
         true,
       );
     }
+  }
+
+  async function toggleBlock(artist: Artist) {
+    if (!profile) {
+      showToast("Sign in to block artists.", true);
+      return;
+    }
+    const unblock = Boolean(artist.blockedByMe);
+    if (
+      !unblock &&
+      !window.confirm(
+        `Block ${artist.name}? Their profile and posts will be hidden from you, and neither of you can send messages.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      const response = await fetch(`/api/artists/${artist.id}/block`, {
+        method: unblock ? "DELETE" : "POST",
+      });
+      const result = (await response.json()) as {
+        blocked?: boolean;
+        error?: string;
+      };
+      if (!response.ok || result.blocked === undefined) {
+        throw new Error(result.error ?? "Could not update your block list.");
+      }
+
+      setBlockedArtists((current) =>
+        result.blocked
+          ? [
+              ...current.filter((item) => item.id !== artist.id),
+              {
+                id: artist.id,
+                name: artist.name,
+                handle: artist.handle,
+                avatar: artist.avatar,
+                role: artist.role,
+                blockedByMe: true,
+              },
+            ]
+          : current.filter((item) => item.id !== artist.id),
+      );
+      if (result.blocked) {
+        const isCurrentConversation =
+          activeConversation?.artistId === artist.id;
+        setPosts((current) =>
+          current.filter((post) => post.artistId !== artist.id),
+        );
+        setOwnPosts((current) =>
+          current.filter((post) => post.artistId !== artist.id),
+        );
+        setSelectedArtistPosts([]);
+        setArtists((current) => current.filter((item) => item.id !== artist.id));
+        setConversations((current) =>
+          current.filter((item) => item.artistId !== artist.id),
+        );
+        if (isCurrentConversation) {
+          setActiveConversation(null);
+          setDirectMessages([]);
+        }
+        closeArtistProfile();
+        showToast("Artist blocked. Their profile, posts, and messages are hidden.");
+      } else {
+        if (selectedArtist?.id === artist.id) {
+          void openArtistProfile({ ...artist, blockedByMe: false });
+        }
+        showToast("Artist unblocked.");
+      }
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Could not update your block list.",
+        true,
+      );
+    }
+  }
+
+  async function resolveModerationReport(
+    report: ModerationReport,
+    action: "dismiss" | "remove",
+  ) {
+    const confirmation =
+      action === "remove"
+        ? `Remove ${report.artist}'s artwork and related content?`
+        : "Dismiss this report without removing the artwork?";
+    if (!window.confirm(confirmation)) return;
+    try {
+      const response = await fetch(`/api/admin/reports/${encodeURIComponent(report.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const result = (await response.json()) as { status?: string; error?: string };
+      if (!response.ok || !result.status) {
+        throw new Error(result.error ?? "Could not resolve this report.");
+      }
+      setModerationReports((current) =>
+        current.filter((item) => item.id !== report.id),
+      );
+      if (action === "remove") {
+        setPosts((current) => current.filter((post) => post.id !== report.postId));
+        setOwnPosts((current) =>
+          current.filter((post) => post.id !== report.postId),
+        );
+        setSelectedArtistPosts((current) =>
+          current.filter((post) => post.id !== report.postId),
+        );
+        setMarketListings((current) =>
+          current.filter((listing) => listing.postId !== report.postId),
+        );
+      }
+      showToast(action === "remove" ? "Artwork removed." : "Report dismissed.");
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Could not resolve this report.",
+        true,
+      );
+    }
+  }
+
+  function renderModeration() {
+    if (!profile?.isAdmin) {
+      return (
+        <section className="section-page">
+          <div className="empty-state">
+            <ShieldAlert size={25} />
+            <h1 className="serif">Moderator access required</h1>
+            <p>This area is only available to configured moderators.</p>
+          </div>
+        </section>
+      );
+    }
+    return (
+      <section className="section-page">
+        <div className="section-intro">
+          <div className="eyebrow">Community safety</div>
+          <h1 className="serif">Report queue</h1>
+          <p>Review reports, dismiss them, or remove content that violates the guidelines.</p>
+        </div>
+        {moderationError ? (
+          <div className="setup-banner" role="alert">
+            <ShieldAlert size={17} />
+            <div><strong>Could not load reports.</strong><span>{moderationError}</span></div>
+          </div>
+        ) : moderationLoading ? (
+          <div className="empty-state" role="status"><p>Loading reports…</p></div>
+        ) : moderationReports.length ? (
+          <div className="moderation-report-list">
+            {moderationReports.map((report) => (
+              <article className="moderation-report" key={report.id}>
+                {report.image && (
+                  <Image
+                    className="moderation-report-image"
+                    src={getDeliveryImageUrl(report.image)}
+                    alt={`Reported artwork by ${report.artist}`}
+                    width={240}
+                    height={180}
+                    unoptimized
+                  />
+                )}
+                <div className="moderation-report-content">
+                  <div className="eyebrow">
+                    {report.reason.replace(/_/g, " ")} · reported by {report.reporter}
+                  </div>
+                  <h2>{report.artist} <span>{report.artistHandle}</span></h2>
+                  <p>{report.postAvailable ? report.caption || "No caption." : "The reported artwork is no longer available."}</p>
+                  <small>
+                    {new Date(report.createdAt).toLocaleString()}
+                  </small>
+                  <div className="modal-actions">
+                    <button
+                      className="secondary-button"
+                      type="button"
+                      onClick={() => void resolveModerationReport(report, "dismiss")}
+                    >
+                      Dismiss report
+                    </button>
+                    {report.postAvailable && (
+                      <button
+                        className="primary-button"
+                        type="button"
+                        onClick={() => void resolveModerationReport(report, "remove")}
+                      >
+                        Remove artwork
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-state">
+            <ShieldAlert size={25} />
+            <h2 className="serif">No open reports</h2>
+            <p>New community reports will appear here.</p>
+          </div>
+        )}
+      </section>
+    );
   }
 
   async function uploadImage(
@@ -2961,6 +3275,7 @@ export function ArtistPlatform() {
   function renderOtherSection() {
     if (section === "market") return renderMarket();
     if (section === "messages") return renderMessages();
+    if (section === "moderation") return renderModeration();
     if (!profile) {
       return (
         <section className="section-page">
@@ -3039,6 +3354,15 @@ export function ArtistPlatform() {
             >
               <Settings2 size={14} /> Edit profile
             </button>
+            {profile.isAdmin && (
+              <button
+                className="secondary-button"
+                type="button"
+                onClick={() => navigate("moderation")}
+              >
+                <ShieldAlert size={14} /> Review reports
+              </button>
+            )}
             <button
               className="secondary-button profile-sign-out"
               type="button"
@@ -3048,6 +3372,32 @@ export function ArtistPlatform() {
             </button>
           </div>
         </div>
+        {!!blockedArtists.length && (
+          <section className="blocked-artists-panel">
+            <div className="feed-heading">
+              <div>
+                <div className="eyebrow">Your safety settings</div>
+                <h2 className="serif">Blocked artists</h2>
+              </div>
+            </div>
+            {blockedArtists.map((artist) => (
+              <div className="blocked-artist-row" key={artist.id}>
+                <Avatar src={artist.avatar || undefined} name={artist.name} size="small" />
+                <div>
+                  <strong>{artist.name}</strong>
+                  <span>{artist.handle}</span>
+                </div>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => void toggleBlock(artist)}
+                >
+                  Unblock
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
         <div className="feed-heading">
           <div className="eyebrow">Your published artwork</div>
           <button className="primary-button" type="button" onClick={openPostComposer}>
@@ -3095,7 +3445,9 @@ export function ArtistPlatform() {
           <p className="brand-note">A home for creative people</p>
 
           <nav className="side-nav" aria-label="Main navigation">
-            {navigation.map((item) => {
+            {navigation
+              .filter((item) => item.id !== "moderation" || profile?.isAdmin)
+              .map((item) => {
               const Icon = item.icon;
               const isMessages = item.id === "messages";
               return (
@@ -3120,7 +3472,7 @@ export function ArtistPlatform() {
                   )}
                 </button>
               );
-            })}
+              })}
           </nav>
 
           <div className="side-spacer" />
@@ -3360,7 +3712,7 @@ export function ArtistPlatform() {
             <button type="button" onClick={() => setInfoDialog("guidelines")}>
               Community guidelines
             </button>
-            <button type="button" onClick={() => setInfoDialog("privacy")}>Privacy</button>
+            <a href="/privacy">Privacy</a>
             <span>© 2026 Atelier</span>
           </footer>
         </main>
@@ -3447,7 +3799,7 @@ export function ArtistPlatform() {
               <button type="button" onClick={() => setInfoDialog("guidelines")}>
                 Guidelines
               </button>
-              <button type="button" onClick={() => setInfoDialog("privacy")}>Privacy</button>
+              <a href="/privacy">Privacy</a>
               <span>© 2026 Atelier</span>
             </div>
           </aside>
@@ -3544,9 +3896,7 @@ export function ArtistPlatform() {
                 <h2 id="info-dialog-title">
                   {infoDialog === "about"
                     ? "About Atelier"
-                    : infoDialog === "guidelines"
-                      ? "Community guidelines"
-                      : "Privacy summary"}
+                    : "Community guidelines"}
                 </h2>
               </div>
               <button
@@ -3561,9 +3911,7 @@ export function ArtistPlatform() {
             <p className="info-dialog-copy">
               {infoDialog === "about"
                 ? "Atelier is a space for artists to share work, discover creative peers, connect through messages and jobs, and list artwork. Checkout, advertising, and creator payouts are not currently active."
-                : infoDialog === "guidelines"
-                  ? "Share artwork you created or have permission to post. Treat artists respectfully, and do not post harassment, spam, or unlawful content. Use Report artwork when something needs review."
-                  : "Sign-in uses Google. Profile details, posts, messages, job activity, and submitted report reasons are stored by the app; uploaded artwork images are hosted by Cloudinary. Avoid sharing sensitive personal information. This is a brief data summary, not a complete legal privacy policy; a full policy should be published before public launch."}
+                : "Share artwork you created or have permission to post. Treat artists respectfully, and do not post harassment, spam, or unlawful content. Use Report artwork when something needs review."}
             </p>
             <div className="modal-actions">
               <button
@@ -4391,22 +4739,43 @@ export function ArtistPlatform() {
             {profile && !selectedArtist.isOwn && (
               <div className="artist-profile-actions">
                 <div className="artist-profile-actions-buttons">
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    disabled={selectedArtistLoading}
-                    onClick={() => openConversation(selectedArtist)}
-                  >
-                    <MessageCircle size={14} /> Message
-                  </button>
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    disabled={selectedArtistLoading}
-                    onClick={() => void toggleFollow(selectedArtist)}
-                  >
-                    {selectedArtist.following ? "Following" : "Follow artist"}
-                  </button>
+                  {selectedArtist.blockedByMe ? (
+                    <button
+                      className="secondary-button"
+                      type="button"
+                      disabled={selectedArtistLoading}
+                      onClick={() => void toggleBlock(selectedArtist)}
+                    >
+                      Unblock artist
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        disabled={selectedArtistLoading}
+                        onClick={() => openConversation(selectedArtist)}
+                      >
+                        <MessageCircle size={14} /> Message
+                      </button>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        disabled={selectedArtistLoading}
+                        onClick={() => void toggleFollow(selectedArtist)}
+                      >
+                        {selectedArtist.following ? "Following" : "Follow artist"}
+                      </button>
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        disabled={selectedArtistLoading}
+                        onClick={() => void toggleBlock(selectedArtist)}
+                      >
+                        Block
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             )}

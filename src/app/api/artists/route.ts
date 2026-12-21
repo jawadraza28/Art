@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { getBlockedUserIds } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 
 function escapeRegex(value: string) {
@@ -18,6 +19,13 @@ export async function GET(request: Request) {
 
   try {
     const [session, db] = await Promise.all([auth(), getDatabase()]);
+    const blockedUserIds = session?.user?.id
+      ? await getBlockedUserIds(db, session.user.id)
+      : [];
+    const excludedUserIds = [
+      ...blockedUserIds,
+      ...(session?.user?.id ? [session.user.id] : []),
+    ];
     const searchTerms = query
       ? [
           ...new Set([
@@ -62,7 +70,7 @@ export async function GET(request: Request) {
       }>("users")
       .find({
         ...filter,
-        ...(session?.user?.id ? { googleId: { $ne: session.user.id } } : {}),
+        ...(excludedUserIds.length ? { googleId: { $nin: excludedUserIds } } : {}),
       })
       .sort({ createdAt: 1, _id: 1 })
       .limit(200)

@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { getBlockedUserIds, usersBlockEachOther } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
 
@@ -45,9 +46,12 @@ export async function GET() {
       .sort({ updatedAt: -1 })
       .limit(50)
       .toArray();
+    const blockedUserIds = await getBlockedUserIds(db, session.user.id);
     const otherIds = threads
       .map((thread) => thread.participantIds.find((id) => id !== session.user.id))
-      .filter((id): id is string => Boolean(id));
+      .filter(
+        (id): id is string => Boolean(id && !blockedUserIds.includes(id)),
+      );
     const profiles = otherIds.length
       ? await db
           .collection<UserDocument>("users")
@@ -62,6 +66,7 @@ export async function GET() {
       threads.flatMap((thread) => {
         if (!thread._id) throw new Error("Message thread is missing its ID.");
         const otherId = thread.participantIds.find((id) => id !== session.user.id);
+        if (otherId && blockedUserIds.includes(otherId)) return [];
         const artist = otherId ? profileByGoogleId.get(otherId) : undefined;
         if (!artist) return [];
         return [
@@ -212,6 +217,12 @@ export async function POST(request: Request) {
 
     if (!thread?._id || !recipient?.googleId) {
       return Response.json({ error: "This conversation could not be found." }, { status: 404 });
+    }
+    if (await usersBlockEachOther(db, session.user.id, recipient.googleId)) {
+      return Response.json(
+        { error: "Messaging is unavailable between these accounts." },
+        { status: 403 },
+      );
     }
     const createdAt = new Date();
     const message = {

@@ -1,6 +1,7 @@
 import { auth } from "@/lib/auth";
 import { normalizePostTags } from "@/lib/content-validation";
 import { getDatabase } from "@/lib/mongodb";
+import { deletePostWithRelations } from "@/lib/posts";
 import { ObjectId } from "mongodb";
 
 export async function PATCH(
@@ -66,23 +67,12 @@ export async function DELETE(
 
   try {
     const db = await getDatabase();
-    const result = await db.collection("posts").deleteOne({
-      _id: new ObjectId(id),
-      userId: session.user.id,
-    });
-    if (!result.deletedCount) {
+    if (!(await deletePostWithRelations(db, id, session.user.id))) {
       return Response.json(
         { error: "Artwork not found or you do not own it." },
         { status: 404 },
       );
     }
-
-    await Promise.all([
-      db.collection("saved_posts").deleteMany({ postId: id }),
-      db.collection("comments").deleteMany({ postId: id }),
-      db.collection("market_listings").deleteMany({ postId: id }),
-      db.collection("notifications").deleteMany({ postId: id }),
-    ]);
     return Response.json({ deleted: true });
   } catch (error) {
     console.error("DELETE /api/posts/[id] failed", error);

@@ -72,19 +72,23 @@ Google sign-in requires a working MongoDB connection. Add your production domain
 | `AUTH_GOOGLE_SECRET` | Google sign-in | Yes |
 | `AUTH_SECRET` | Auth.js session security | Yes |
 | `AUTH_URL` | Canonical app URL and production host trust | No |
+| `ADMIN_EMAILS` | Comma-separated Google account emails allowed to moderate content | Keep private |
 | `CLOUDINARY_CLOUD_NAME` | Artwork image uploads | No |
 | `CLOUDINARY_API_KEY` | Artwork image uploads | Treat as configuration |
 | `CLOUDINARY_API_SECRET` | Signed artwork uploads | Yes |
 | `CLOUDINARY_UPLOAD_PRESET` | Restricts signed artwork uploads | Treat as configuration |
 
 Do not prefix secrets with `NEXT_PUBLIC_`; that would expose them to browsers.
+Set `ADMIN_EMAILS` in the deployment environment to grant moderator access. Leave it empty to disable the moderation dashboard; do not make a client-side role check the source of authorization.
 
 ## Included in this starter
 
 - Responsive desktop and mobile layouts, reduced-motion support, and a small set of UI animations.
 - MongoDB-backed artwork feed and Explore search across artwork captions, artists, and hashtags, with latest/popular sorting and availability filters.
 - Post owners can edit captions and tags or delete artwork; deletion also removes related comments, saved records, market listings, and notifications.
-- Signed-in artists can submit a report against another artist's artwork with a reason; reports are stored for review.
+- Signed-in artists can report artwork; configured moderators can dismiss reports or remove reported artwork from the report queue.
+- Blocking hides profiles, posts, jobs, listings, and conversations between the accounts, removes their follow relationship, and prevents new messages.
+- A public privacy notice explains the app's current data use and clearly identifies details the operator must add before launch.
 - Artist profiles with editable photos, creative titles, pronouns, bios, skills, locations, portfolios, and availability.
 - Auth.js Google sign-in with duplicate-email profile prevention, first-login and returning-user greetings, and signed Cloudinary artwork and profile-photo uploads.
 - A Jobs board with posting, applying, and applicant viewing for the job owner.
@@ -92,16 +96,16 @@ Do not prefix secrets with `NEXT_PUBLIC_`; that would expose them to browsers.
 - An artist market for listing portfolio artwork, searching listings, contacting sellers, and closing a listing.
 - External YouTube/Instagram links instead of video uploads.
 
-Market listings currently support price/quote information and buyer-to-artist inquiries; Atelier does not collect payments, deliver digital files, or manage orders. Message notifications are in-app only; browser push and email delivery are not configured. There is no browser-only preview data. Submitted artwork reports are stored, but an admin moderation queue, blocking, and moderation decisions are not implemented. Marketplace checkout/payouts, advertising integrations, and creator ad-revenue sharing still require dedicated provider and policy setup.
+Market listings currently support price/quote information and buyer-to-artist inquiries; Atelier does not collect payments, deliver digital files, or manage orders. Message notifications are in-app only; browser push and email delivery are not configured. There is no browser-only preview data. The privacy notice is a product summary, not a substitute for a jurisdiction-specific legal policy. Marketplace checkout/payouts, advertising integrations, and creator ad-revenue sharing still require provider accounts, policy setup, and private credentials.
 
 ## Recommended next features before public launch
 
-1. **Trust and safety:** blocking, an admin moderation queue, and moderation decisions for submitted reports. These should come before opening the platform to the public.
-2. **Account controls:** account deletion with a documented data-retention policy.
-3. **Notifications and messaging safety:** browser push/email delivery, blocking, rate limits, and abuse controls for direct messages.
+1. **Trust and safety:** moderator staffing, appeal handling, rate limits, and abuse controls for direct messages.
+2. **Account controls:** account deletion with a documented data-retention policy and a full legal privacy policy for the operator's jurisdiction.
+3. **Notifications and messaging safety:** browser push/email delivery and abuse controls for direct messages.
 4. **Monetization:** choose a supported ad provider and its eligibility/privacy requirements first. Add marketplace payments and artist payouts only after choosing a payment provider and deciding fees, refunds, tax handling, and creator verification.
 
-Do not advertise creator earnings until an ad or payment provider is integrated and its requirements are met. Ads, creator payouts, marketplace checkout, and full moderation controls are not currently functional.
+Do not advertise creator earnings until an ad or payment provider is integrated and its requirements are met. Ads, creator payouts, and marketplace checkout are not currently functional. Moderator access is disabled until `ADMIN_EMAILS` is configured.
 
 ## Build and checks
 

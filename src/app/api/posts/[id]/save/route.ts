@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { usersBlockEachOther } from "@/lib/blocking";
 import { getDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
 
@@ -20,6 +21,12 @@ export async function POST(
     const db = await getDatabase();
     const post = await db.collection("posts").findOne({ _id: new ObjectId(id) });
     if (!post) return Response.json({ error: "Artwork not found." }, { status: 404 });
+    if (
+      typeof post.userId === "string" &&
+      await usersBlockEachOther(db, session.user.id, post.userId)
+    ) {
+      return Response.json({ error: "Artwork not found." }, { status: 404 });
+    }
 
     const savedPosts = db.collection("saved_posts");
     await savedPosts.createIndex({ userId: 1, postId: 1 }, { unique: true });
