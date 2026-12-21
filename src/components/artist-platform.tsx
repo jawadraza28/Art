@@ -44,6 +44,7 @@ type Section = "home" | "explore" | "jobs" | "messages" | "market" | "profile";
 type FeedTab = "For you" | "Following" | "Latest" | "Saved";
 type ExploreContent = "all" | "artwork" | "artists";
 type ExploreSort = "popular" | "latest";
+type ReportReason = "spam" | "inappropriate" | "harassment" | "copyright" | "other";
 
 type Post = {
   id: string;
@@ -91,6 +92,21 @@ type Conversation = {
   lastMessage: string;
   updatedAt: string;
   unread: boolean;
+};
+
+type ActivityNotification = {
+  id: string;
+  type: "like" | "comment" | "follow" | "job_application";
+  actorId: string;
+  actorArtistId: string;
+  actorName: string;
+  actorHandle: string;
+  actorAvatar: string;
+  postId: string;
+  jobId: string;
+  message: string;
+  createdAt: string;
+  read: boolean;
 };
 
 type DirectMessage = {
@@ -300,6 +316,7 @@ function SignInForm({
       <button
         className={secondary ? "secondary-button" : "sign-in-button"}
         type="submit"
+        aria-label="Sign in with Google"
       >
         <UserRound size={15} />
         <span>{compact ? "Sign in" : "Sign in with Google"}</span>
@@ -326,6 +343,8 @@ export function ArtistPlatform() {
   const [artists, setArtists] = useState<Artist[]>([]);
   const [marketListings, setMarketListings] = useState<MarketListing[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activityNotifications, setActivityNotifications] = useState<ActivityNotification[]>([]);
+  const [unreadActivityCount, setUnreadActivityCount] = useState(0);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [ownPosts, setOwnPosts] = useState<Post[]>([]);
   const [artworkPreview, setArtworkPreview] = useState<Post | null>(null);
@@ -360,9 +379,16 @@ export function ArtistPlatform() {
   const [statusLoaded, setStatusLoaded] = useState(false);
   const [status, setStatus] = useState<AppStatus>(initialStatus);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [editingPost, setEditingPost] = useState<Post | null>(null);
+  const [postActionsFor, setPostActionsFor] = useState<Post | null>(null);
+  const [reportingPost, setReportingPost] = useState<Post | null>(null);
+  const [reportReason, setReportReason] = useState<ReportReason>("inappropriate");
   const [jobFormOpen, setJobFormOpen] = useState(false);
   const [marketListingOpen, setMarketListingOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [infoDialog, setInfoDialog] = useState<
+    "about" | "guidelines" | "privacy" | null
+  >(null);
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(
     null,
   );
@@ -630,6 +656,64 @@ export function ArtistPlatform() {
   }, [profile, section, status.database, statusLoaded]);
 
   useEffect(() => {
+    if (!statusLoaded || !status.database || !profile) return;
+    let active = true;
+    let requestInFlight = false;
+    let hasReportedError = false;
+
+    async function refreshActivityNotifications() {
+      if (requestInFlight) return;
+      requestInFlight = true;
+      try {
+        const response = await fetch("/api/notifications", { cache: "no-store" });
+        const result = (await response.json()) as
+          | { notifications: ActivityNotification[]; unreadCount: number }
+          | { error?: string };
+        if (
+          !response.ok ||
+          !("notifications" in result) ||
+          !Array.isArray(result.notifications)
+        ) {
+          throw new Error(
+            !("notifications" in result)
+              ? result.error ?? "Could not load notifications."
+              : "Could not load notifications.",
+          );
+        }
+        if (active) {
+          setActivityNotifications(result.notifications);
+          setUnreadActivityCount(result.unreadCount);
+          hasReportedError = false;
+        }
+      } catch (error) {
+        if (active && !hasReportedError) {
+          showToast(
+            error instanceof Error ? error.message : "Could not load notifications.",
+            true,
+          );
+          hasReportedError = true;
+        }
+      } finally {
+        requestInFlight = false;
+      }
+    }
+
+    const pollNotifications = () => {
+      if (document.visibilityState === "visible") {
+        void refreshActivityNotifications();
+      }
+    };
+    void refreshActivityNotifications();
+    const interval = window.setInterval(pollNotifications, 15000);
+    document.addEventListener("visibilitychange", pollNotifications);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", pollNotifications);
+    };
+  }, [profile, status.database, statusLoaded]);
+
+  useEffect(() => {
     if (
       !statusLoaded ||
       !status.database ||
@@ -670,6 +754,7 @@ export function ArtistPlatform() {
                 : conversation,
             ),
           );
+          setUnreadActivityCount((count) => count + 1);
           setActiveConversation((current) =>
             current?.id === result.conversation.id ? result.conversation : current,
           );
@@ -913,6 +998,7 @@ export function ArtistPlatform() {
     [conversations],
   );
   const unreadConversationCount = unreadConversations.length;
+  const unreadNotificationCount = unreadConversationCount + unreadActivityCount;
 
   const filteredJobs = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -972,6 +1058,38 @@ export function ArtistPlatform() {
   function clearArtwork() {
     setUploadFile(null);
     setUploadPreview("");
+  }
+
+  function openPostComposer() {
+    setEditingPost(null);
+    setCaption("");
+    setTags("");
+    setVideoLink("");
+    clearArtwork();
+    setComposerOpen(true);
+  }
+
+  function openPostEditor(post: Post) {
+    setEditingPost(post);
+    setCaption(post.caption);
+    setTags(post.tags.join(", "));
+    setVideoLink("");
+    clearArtwork();
+    setPostActionsFor(null);
+    setComposerOpen(true);
+  }
+
+  function closePostComposer() {
+    setComposerOpen(false);
+    setEditingPost(null);
+    setCaption("");
+    setTags("");
+    setVideoLink("");
+    clearArtwork();
+  }
+
+  function toggleFeedSort() {
+    setFeedTab((current) => (current === "Latest" ? "For you" : "Latest"));
   }
 
   function navigate(nextSection: Section) {
@@ -1164,6 +1282,67 @@ export function ArtistPlatform() {
     setMessagesLoading(false);
   }
 
+  async function openActivityNotification(notification: ActivityNotification) {
+    setNotificationsOpen(false);
+    if (!notification.read) {
+      setActivityNotifications((current) =>
+        current.map((item) =>
+          item.id === notification.id ? { ...item, read: true } : item,
+        ),
+      );
+      try {
+        const response = await fetch(
+          `/api/notifications/${encodeURIComponent(notification.id)}`,
+          { method: "PATCH" },
+        );
+        const result = (await response.json()) as { error?: string };
+        if (!response.ok) {
+          throw new Error(result.error ?? "Could not update this notification.");
+        }
+      } catch (error) {
+        setActivityNotifications((current) =>
+          current.map((item) =>
+            item.id === notification.id ? { ...item, read: false } : item,
+          ),
+        );
+        showToast(
+          error instanceof Error ? error.message : "Could not update this notification.",
+          true,
+        );
+      }
+    }
+
+    if ((notification.type === "like" || notification.type === "comment") && notification.postId) {
+      await openSharedArtwork(notification.postId);
+      return;
+    }
+    if (notification.type === "follow" && notification.actorArtistId) {
+      void openArtistProfile({
+        id: notification.actorArtistId,
+        name: notification.actorName,
+        handle: notification.actorHandle,
+        avatar: notification.actorAvatar,
+        role: "Artist",
+      });
+      return;
+    }
+    if (notification.type === "job_application" && notification.jobId) {
+      navigate("jobs");
+      const job = jobs.find((item) => item.id === notification.jobId) ?? {
+        id: notification.jobId,
+        userId: profile?.id ?? "",
+        title: notification.message.replace(/^applied to your job: /, ""),
+        client: "",
+        budget: "",
+        type: "Freelance",
+        posted: "",
+        skills: [],
+        isOwn: true,
+      };
+      void openApplications(job);
+    }
+  }
+
   async function sendDirectMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!profile || !activeConversation) return;
@@ -1173,6 +1352,7 @@ export function ArtistPlatform() {
       return;
     }
     setMessageSending(true);
+    setUnreadActivityCount((count) => Math.max(0, count - 1));
     try {
       const response = await fetch("/api/messages", {
         method: "POST",
@@ -1241,6 +1421,62 @@ export function ArtistPlatform() {
     } catch (error) {
       showToast(
         error instanceof Error ? error.message : "Could not update your saved work.",
+        true,
+      );
+    }
+  }
+
+  async function deletePost(post: Post) {
+    if (!window.confirm("Delete this artwork? Its comments and saved copies will also be removed.")) {
+      return;
+    }
+    try {
+      const response = await fetch(`/api/posts/${post.id}`, { method: "DELETE" });
+      const result = (await response.json()) as { deleted?: boolean; error?: string };
+      if (!response.ok || !result.deleted) {
+        throw new Error(result.error ?? "Could not delete this artwork.");
+      }
+      setPosts((current) => current.filter((item) => item.id !== post.id));
+      setOwnPosts((current) => current.filter((item) => item.id !== post.id));
+      setSelectedArtistPosts((current) =>
+        current.filter((item) => item.id !== post.id),
+      );
+      setMarketListings((current) =>
+        current.filter((item) => item.postId !== post.id),
+      );
+      if (artworkPreview?.id === post.id) closeArtworkPreview();
+      if (commentsFor?.id === post.id) {
+        setCommentsFor(null);
+        setComments([]);
+      }
+      setPostActionsFor(null);
+      showToast("Your artwork has been deleted.");
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Could not delete this artwork.",
+        true,
+      );
+    }
+  }
+
+  async function submitPostReport() {
+    if (!reportingPost) return;
+    try {
+      const response = await fetch(`/api/posts/${reportingPost.id}/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: reportReason }),
+      });
+      const result = (await response.json()) as { reported?: boolean; error?: string };
+      if (!response.ok || !result.reported) {
+        throw new Error(result.error ?? "Could not submit this report.");
+      }
+      setReportingPost(null);
+      setPostActionsFor(null);
+      showToast("Thank you. Your report has been recorded.");
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : "Could not submit this report.",
         true,
       );
     }
@@ -1371,7 +1607,7 @@ export function ArtistPlatform() {
       showToast("Sign in before publishing. Your work must be attached to an artist profile.", true);
       return;
     }
-    if (!caption.trim() && !uploadFile && !videoLink.trim()) {
+    if (!editingPost && !caption.trim() && !uploadFile && !videoLink.trim()) {
       showToast("Add artwork, a video link, or a caption before posting.", true);
       return;
     }
@@ -1388,17 +1624,26 @@ export function ArtistPlatform() {
       }
       const postTags = normalizePostTags(tags.split(","));
 
-      const response = await fetch("/api/posts", {
-        method: "POST",
+      const response = await fetch(
+        editingPost ? `/api/posts/${editingPost.id}` : "/api/posts",
+        {
+        method: editingPost ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          caption: caption.trim(),
-          imageUrl,
-          mediaUrl: videoLink.trim(),
-          tags: postTags,
-        }),
+        body: JSON.stringify(
+          editingPost
+            ? { caption: caption.trim(), tags: postTags }
+            : {
+                caption: caption.trim(),
+                imageUrl,
+                mediaUrl: videoLink.trim(),
+                tags: postTags,
+              },
+        ),
       });
-      const result = (await response.json()) as Post | { error?: string };
+      const result = (await response.json()) as
+        | Post
+        | { caption: string; tags: string[]; error?: string }
+        | { error?: string };
       if (!response.ok) {
         throw new Error(
           "error" in result
@@ -1406,14 +1651,26 @@ export function ArtistPlatform() {
             : "Could not publish your post.",
         );
       }
-      setPosts((current) => [result as Post, ...current]);
-      setOwnPosts((current) => [result as Post, ...current]);
-      showToast("Your artwork is published.");
-      setComposerOpen(false);
-      setCaption("");
-      setTags("");
-      setVideoLink("");
-      clearArtwork();
+      if (editingPost) {
+        if (!("caption" in result) || !Array.isArray(result.tags)) {
+          throw new Error("The updated artwork response was incomplete.");
+        }
+        const updatedPost = {
+          ...editingPost,
+          caption: result.caption,
+          tags: result.tags,
+        };
+        updatePostViews(editingPost.id, () => updatedPost);
+        showToast("Your artwork has been updated.");
+      } else {
+        if (!("id" in result)) {
+          throw new Error("The published artwork response was incomplete.");
+        }
+        setPosts((current) => [result, ...current]);
+        setOwnPosts((current) => [result, ...current]);
+        showToast("Your artwork is published.");
+      }
+      closePostComposer();
     } catch (error) {
       showToast(
         error instanceof Error ? error.message : "Could not publish your post.",
@@ -1865,11 +2122,7 @@ export function ArtistPlatform() {
             className="post-more"
             type="button"
             aria-label={`More options for ${post.name}'s post`}
-            onClick={() =>
-              post.isOwn
-                ? showToast("Post management options are not available yet.")
-                : showToast("Reporting is not available yet; remove the post from your feed.")
-            }
+            onClick={() => setPostActionsFor(post)}
           >
             <MoreHorizontal size={19} />
           </button>
@@ -2033,9 +2286,10 @@ export function ArtistPlatform() {
           <button
             className="feed-sort"
             type="button"
-            onClick={() => showToast("Feed preferences will be available in settings.")}
+            onClick={toggleFeedSort}
+            aria-label={`Switch feed sort from ${feedTab === "Latest" ? "latest" : "for you"}`}
           >
-            <ArrowDownWideNarrow size={14} /> Curated for you
+            <ArrowDownWideNarrow size={14} /> {feedTab === "Latest" ? "Latest" : "For you"}
           </button>
         </div>
 
@@ -2074,7 +2328,7 @@ export function ArtistPlatform() {
                   className="primary-button"
                   type="button"
                   style={{ marginTop: 16 }}
-                  onClick={() => setComposerOpen(true)}
+                  onClick={openPostComposer}
                 >
                   <Plus size={15} /> Share your first artwork
                 </button>
@@ -2375,7 +2629,7 @@ export function ArtistPlatform() {
                 showToast("Loading your portfolio artwork. Try again in a moment.");
               } else if (!artworkPosts.length) {
                 setSection("home");
-                setComposerOpen(true);
+                openPostComposer();
                 showToast("Publish an artwork image first, then you can list it here.");
               } else {
                 setMarketListingOpen(true);
@@ -2796,7 +3050,7 @@ export function ArtistPlatform() {
         </div>
         <div className="feed-heading">
           <div className="eyebrow">Your published artwork</div>
-          <button className="primary-button" type="button" onClick={() => setComposerOpen(true)}>
+          <button className="primary-button" type="button" onClick={openPostComposer}>
             <Plus size={15} /> New post
           </button>
         </div>
@@ -2808,7 +3062,7 @@ export function ArtistPlatform() {
               <ImagePlus size={25} />
               <h2 className="serif">Your portfolio is ready</h2>
               <p>Publish your first artwork and it will appear here.</p>
-              <button className="primary-button" style={{ marginTop: 16 }} type="button" onClick={() => setComposerOpen(true)}>
+              <button className="primary-button" style={{ marginTop: 16 }} type="button" onClick={openPostComposer}>
                 <Plus size={15} /> Create a post
               </button>
             </div>
@@ -2928,8 +3182,8 @@ export function ArtistPlatform() {
                   className="icon-button"
                   type="button"
                   aria-label={
-                    unreadConversationCount
-                      ? `Notifications, ${unreadConversationCount} unread messages`
+                    unreadNotificationCount
+                      ? `Notifications, ${unreadNotificationCount} unread items`
                       : "Notifications"
                   }
                   aria-expanded={notificationsOpen}
@@ -2943,7 +3197,7 @@ export function ArtistPlatform() {
                   }}
                 >
                   <Bell size={17} />
-                  {unreadConversationCount > 0 && (
+                  {unreadNotificationCount > 0 && (
                     <span className="notification-dot" aria-hidden="true" />
                   )}
                 </button>
@@ -2952,35 +3206,75 @@ export function ArtistPlatform() {
                     className="notification-panel"
                     id="message-notification-panel"
                     role="region"
-                    aria-label="Message notifications"
+                    aria-label="Notifications"
                   >
                     <strong>Notifications</strong>
                     <p className="notification-panel-note">
-                      New direct messages from artists.
+                      Likes, comments, follows, job applications, and messages.
                     </p>
-                    {unreadConversations.length ? (
-                      unreadConversations.slice(0, 5).map((conversation) => (
-                        <button
-                          className="notification-message"
-                          key={conversation.id}
-                          type="button"
-                          onClick={() => openInboxConversation(conversation)}
-                        >
-                          <Avatar
-                            src={conversation.avatar || undefined}
-                            name={conversation.name}
-                            size="small"
-                          />
-                          <span>
-                            <b>{conversation.name}</b>
-                            <small>{conversation.lastMessage || "Sent you a message"}</small>
-                          </span>
-                          <i aria-hidden="true" />
-                        </button>
-                      ))
-                    ) : (
+                    {unreadConversations.length > 0 && (
+                      <div className="notification-group">
+                        <div className="notification-group-heading">Messages</div>
+                        {unreadConversations.slice(0, 5).map((conversation) => (
+                          <button
+                            className="notification-message"
+                            key={conversation.id}
+                            type="button"
+                            onClick={() => openInboxConversation(conversation)}
+                          >
+                            <Avatar
+                              src={conversation.avatar || undefined}
+                              name={conversation.name}
+                              size="small"
+                            />
+                            <span>
+                              <b>{conversation.name}</b>
+                              <small>{conversation.lastMessage || "Sent you a message"}</small>
+                            </span>
+                            <i aria-hidden="true" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {activityNotifications.length > 0 && (
+                      <div className="notification-group">
+                        <div className="notification-group-heading">Activity</div>
+                        {activityNotifications.slice(0, 8).map((notification) => (
+                          <button
+                            className={`notification-message activity-notification-row ${notification.read ? "is-read" : ""}`}
+                            key={notification.id}
+                            type="button"
+                            onClick={() => void openActivityNotification(notification)}
+                          >
+                            <span className={`activity-notification-icon ${notification.type}`} aria-hidden="true">
+                              {notification.type === "like" ? (
+                                <Heart size={14} />
+                              ) : notification.type === "comment" ? (
+                                <MessageCircle size={14} />
+                              ) : notification.type === "follow" ? (
+                                <UsersRound size={14} />
+                              ) : (
+                                <BriefcaseBusiness size={14} />
+                              )}
+                            </span>
+                            <span>
+                              <b>{notification.actorName}</b>
+                              <small>{notification.message}</small>
+                              <small className="notification-time">
+                                {new Date(notification.createdAt).toLocaleString([], {
+                                  dateStyle: "short",
+                                  timeStyle: "short",
+                                })}
+                              </small>
+                            </span>
+                            {!notification.read && <i aria-label="Unread" />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {!unreadConversations.length && !activityNotifications.length && (
                       <p className="notification-empty">
-                        You’re all caught up. New messages will appear here.
+                        You’re all caught up. New activity will appear here.
                       </p>
                     )}
                     <button
@@ -2988,10 +3282,11 @@ export function ArtistPlatform() {
                       type="button"
                       onClick={() => {
                         setNotificationsOpen(false);
+                        returnToInbox();
                         navigate("messages");
                       }}
                     >
-                      Open inbox
+                      Open messages
                     </button>
                   </div>
                 )}
@@ -3061,15 +3356,11 @@ export function ArtistPlatform() {
                 : renderOtherSection()}
 
           <footer className="rail-footer">
-            <a href="#about" onClick={(event) => event.preventDefault()}>
-              About
-            </a>
-            <a href="#guidelines" onClick={(event) => event.preventDefault()}>
+            <button type="button" onClick={() => setInfoDialog("about")}>About</button>
+            <button type="button" onClick={() => setInfoDialog("guidelines")}>
               Community guidelines
-            </a>
-            <a href="#privacy" onClick={(event) => event.preventDefault()}>
-              Privacy
-            </a>
+            </button>
+            <button type="button" onClick={() => setInfoDialog("privacy")}>Privacy</button>
             <span>© 2026 Atelier</span>
           </footer>
         </main>
@@ -3081,8 +3372,8 @@ export function ArtistPlatform() {
               <button
                 className="icon-button"
                 type="button"
-                onClick={() => showToast("Your preferences will be available in settings.")}
-                aria-label="Feed settings"
+                onClick={toggleFeedSort}
+                aria-label={`Switch feed sort from ${feedTab === "Latest" ? "latest" : "for you"}`}
               >
                 <Settings2 size={16} />
               </button>
@@ -3152,15 +3443,11 @@ export function ArtistPlatform() {
             </section>
 
             <div className="rail-footer">
-              <a href="#about" onClick={(event) => event.preventDefault()}>
-                About
-              </a>
-              <a href="#guidelines" onClick={(event) => event.preventDefault()}>
+              <button type="button" onClick={() => setInfoDialog("about")}>About</button>
+              <button type="button" onClick={() => setInfoDialog("guidelines")}>
                 Guidelines
-              </a>
-              <a href="#privacy" onClick={(event) => event.preventDefault()}>
-                Privacy
-              </a>
+              </button>
+              <button type="button" onClick={() => setInfoDialog("privacy")}>Privacy</button>
               <span>© 2026 Atelier</span>
             </div>
           </aside>
@@ -3195,7 +3482,7 @@ export function ArtistPlatform() {
         <button
           className="mobile-nav-button create"
           type="button"
-          onClick={() => setComposerOpen(true)}
+          onClick={openPostComposer}
           aria-label="Create a post"
         >
           <Plus size={19} />
@@ -3237,12 +3524,204 @@ export function ArtistPlatform() {
         </button>
       </nav>
 
+      {infoDialog && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setInfoDialog(null);
+          }}
+        >
+          <section
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="info-dialog-title"
+          >
+            <div className="modal-header">
+              <div>
+                <div className="eyebrow">Atelier community</div>
+                <h2 id="info-dialog-title">
+                  {infoDialog === "about"
+                    ? "About Atelier"
+                    : infoDialog === "guidelines"
+                      ? "Community guidelines"
+                      : "Privacy summary"}
+                </h2>
+              </div>
+              <button
+                className="modal-close"
+                type="button"
+                onClick={() => setInfoDialog(null)}
+                aria-label="Close information dialog"
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <p className="info-dialog-copy">
+              {infoDialog === "about"
+                ? "Atelier is a space for artists to share work, discover creative peers, connect through messages and jobs, and list artwork. Checkout, advertising, and creator payouts are not currently active."
+                : infoDialog === "guidelines"
+                  ? "Share artwork you created or have permission to post. Treat artists respectfully, and do not post harassment, spam, or unlawful content. Use Report artwork when something needs review."
+                  : "Sign-in uses Google. Profile details, posts, messages, job activity, and submitted report reasons are stored by the app; uploaded artwork images are hosted by Cloudinary. Avoid sharing sensitive personal information. This is a brief data summary, not a complete legal privacy policy; a full policy should be published before public launch."}
+            </p>
+            <div className="modal-actions">
+              <button
+                className="primary-button"
+                type="button"
+                onClick={() => setInfoDialog(null)}
+              >
+                Close <X size={14} />
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {postActionsFor && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPostActionsFor(null);
+          }}
+        >
+          <section
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="post-actions-title"
+          >
+            <div className="modal-header">
+              <div>
+                <div className="eyebrow">Artwork options</div>
+                <h2 id="post-actions-title">
+                  {postActionsFor.isOwn ? "Manage your post" : "Report artwork"}
+                </h2>
+              </div>
+              <button
+                className="modal-close"
+                type="button"
+                onClick={() => setPostActionsFor(null)}
+                aria-label="Close artwork options"
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <div className="modal-actions">
+              {postActionsFor.isOwn ? (
+                <>
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => openPostEditor(postActionsFor)}
+                  >
+                    Edit caption and tags
+                  </button>
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => void deletePost(postActionsFor)}
+                  >
+                    Delete artwork
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => {
+                    if (!profile) {
+                      setPostActionsFor(null);
+                      showToast("Sign in to report artwork.", true);
+                      return;
+                    }
+                    setReportReason("inappropriate");
+                    setReportingPost(postActionsFor);
+                    setPostActionsFor(null);
+                  }}
+                >
+                  Report artwork
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {reportingPost && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setReportingPost(null);
+          }}
+        >
+          <section
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="report-post-title"
+          >
+            <div className="modal-header">
+              <div>
+                <div className="eyebrow">Help keep Atelier welcoming</div>
+                <h2 id="report-post-title">Report artwork</h2>
+              </div>
+              <button
+                className="modal-close"
+                type="button"
+                onClick={() => setReportingPost(null)}
+                aria-label="Close report dialog"
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitPostReport();
+              }}
+            >
+              <div className="form-field">
+                <label htmlFor="report-reason">Why are you reporting this?</label>
+                <select
+                  id="report-reason"
+                  value={reportReason}
+                  onChange={(event) =>
+                    setReportReason(event.target.value as ReportReason)
+                  }
+                >
+                  <option value="inappropriate">Inappropriate content</option>
+                  <option value="spam">Spam or misleading</option>
+                  <option value="harassment">Harassment</option>
+                  <option value="copyright">Copyright concern</option>
+                  <option value="other">Something else</option>
+                </select>
+              </div>
+              <div className="modal-actions">
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={() => setReportingPost(null)}
+                >
+                  Cancel
+                </button>
+                <button className="primary-button" type="submit">
+                  Submit report <ArrowRight size={14} />
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+
       {composerOpen && (
         <div
           className="modal-backdrop"
           role="presentation"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setComposerOpen(false);
+            if (event.target === event.currentTarget) closePostComposer();
           }}
         >
           <section
@@ -3253,20 +3732,22 @@ export function ArtistPlatform() {
           >
             <div className="modal-header">
               <div>
-                <div className="eyebrow">Share something you made</div>
-                <h2 id="composer-title">Create a post</h2>
+                <div className="eyebrow">
+                  {editingPost ? "Update your artwork details" : "Share something you made"}
+                </div>
+                <h2 id="composer-title">{editingPost ? "Edit post" : "Create a post"}</h2>
               </div>
               <button
                 className="modal-close"
                 type="button"
-                onClick={() => setComposerOpen(false)}
-                aria-label="Close create post dialog"
+                onClick={closePostComposer}
+                aria-label="Close post dialog"
               >
                 <X size={17} />
               </button>
             </div>
             <form onSubmit={submitPost}>
-              <div className="upload-box">
+              {!editingPost && <div className="upload-box">
                 {uploadPreview ? (
                   <Image
                     className="upload-preview"
@@ -3290,8 +3771,8 @@ export function ArtistPlatform() {
                     />
                   </label>
                 )}
-              </div>
-              {uploadPreview && (
+              </div>}
+              {!editingPost && uploadPreview && (
                 <button
                   className="text-button"
                   type="button"
@@ -3334,7 +3815,7 @@ export function ArtistPlatform() {
                   ))}
                 </div>
               </div>
-              <div className="form-field">
+              {!editingPost && <div className="form-field">
                 <label htmlFor="video-link">Link to a video or process (optional)</label>
                 <div style={{ position: "relative" }}>
                   <Link2
@@ -3358,17 +3839,24 @@ export function ArtistPlatform() {
                 <span className="form-hint">
                   Keep sharing videos on the platforms you already use.
                 </span>
-              </div>
+              </div>}
               <div className="modal-actions">
                 <button
                   className="secondary-button"
                   type="button"
-                  onClick={() => setComposerOpen(false)}
+                  onClick={closePostComposer}
                 >
                   Cancel
                 </button>
                 <button className="primary-button" type="submit" disabled={busy}>
-                  {busy ? "Publishing…" : "Share post"} <ArrowRight size={14} />
+                  {busy
+                    ? editingPost
+                      ? "Saving…"
+                      : "Publishing…"
+                    : editingPost
+                      ? "Save changes"
+                      : "Share post"}{" "}
+                  <ArrowRight size={14} />
                 </button>
               </div>
             </form>

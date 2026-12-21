@@ -9,10 +9,18 @@ import { PATCH as closeJobListing } from "@/app/api/jobs/[id]/route";
 import { POST as createMarketListing } from "@/app/api/market/route";
 import { GET as listMessages, POST as createMessage } from "@/app/api/messages/route";
 import { GET as getConversation } from "@/app/api/messages/[id]/route";
+import { GET as getActivityNotifications } from "@/app/api/notifications/route";
+import { PATCH as markNotificationRead } from "@/app/api/notifications/[id]/route";
 import { GET as getComments } from "@/app/api/posts/[id]/comments/route";
+import {
+  DELETE as deletePost,
+  PATCH as updatePost,
+} from "@/app/api/posts/[id]/route";
+import { POST as reportPost } from "@/app/api/posts/[id]/report/route";
 import { GET as getPosts, POST as createPost } from "@/app/api/posts/route";
 import { GET as getProfile, PATCH as updateProfile } from "@/app/api/profile/route";
 import { GET as getStatus } from "@/app/api/status/route";
+import { createActivityNotification } from "@/lib/notifications";
 
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 vi.mock("@/lib/mongodb", () => ({ getDatabase: vi.fn() }));
@@ -93,6 +101,123 @@ describe("API content validation", () => {
 
     expect(response.status).toBe(400);
     expect(getDatabase).not.toHaveBeenCalled();
+  });
+
+  it("only updates artwork owned by the signed-in artist", async () => {
+    const postId = new ObjectId();
+    const posts = {
+      findOneAndUpdate: vi.fn().mockResolvedValue({
+        _id: postId,
+        caption: "Updated caption",
+        tags: ["illustration"],
+      }),
+    };
+    const users = { findOne: vi.fn().mockResolvedValue(null) };
+    const savedPosts = { findOne: vi.fn().mockResolvedValue(null) };
+    const database = {
+      collection: vi.fn((name: string) =>
+        name === "posts" ? posts : name === "users" ? users : savedPosts,
+      ),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const response = await updatePost(
+      jsonRequest(`/api/posts/${postId}`, "PATCH", {
+        caption: " Updated caption ",
+        tags: ["#Illustration"],
+      }),
+      { params: Promise.resolve({ id: postId.toString() }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      caption: "Updated caption",
+      tags: ["illustration"],
+    });
+    expect(posts.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: postId, userId: "artist-1" },
+      {
+        $set: {
+          caption: "Updated caption",
+          tags: ["illustration"],
+          updatedAt: expect.any(Date),
+        },
+      },
+      { returnDocument: "after", projection: { caption: 1, tags: 1 } },
+    );
+  });
+
+  it("deletes owned artwork and removes its dependent records", async () => {
+    const postId = new ObjectId();
+    const posts = { deleteOne: vi.fn().mockResolvedValue({ deletedCount: 1 }) };
+    const dependentCollections = new Map<string, { deleteMany: ReturnType<typeof vi.fn> }>();
+    const database = {
+      collection: vi.fn((name: string) => {
+        if (name === "posts") return posts;
+        if (!dependentCollections.has(name)) {
+          dependentCollections.set(name, { deleteMany: vi.fn().mockResolvedValue({}) });
+        }
+        return dependentCollections.get(name);
+      }),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const response = await deletePost(
+      new Request(`http://localhost/api/posts/${postId}`, { method: "DELETE" }),
+      { params: Promise.resolve({ id: postId.toString() }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ deleted: true });
+    expect(posts.deleteOne).toHaveBeenCalledWith({
+      _id: postId,
+      userId: "artist-1",
+    });
+    for (const name of ["saved_posts", "comments", "market_listings", "notifications"]) {
+      expect(dependentCollections.get(name)?.deleteMany).toHaveBeenCalledWith({
+        postId: postId.toString(),
+      });
+    }
+  });
+
+  it("stores reports against an existing post and rejects reporting one's own post", async () => {
+    const postId = new ObjectId();
+    const posts = {
+      findOne: vi.fn().mockResolvedValue({ userId: "artist-2" }),
+    };
+    const reports = { updateOne: vi.fn().mockResolvedValue({ upsertedCount: 1 }) };
+    const database = {
+      collection: vi.fn((name: string) => (name === "posts" ? posts : reports)),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const response = await reportPost(
+      jsonRequest(`/api/posts/${postId}/report`, "POST", { reason: "copyright" }),
+      { params: Promise.resolve({ id: postId.toString() }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ reported: true });
+    expect(reports.updateOne).toHaveBeenCalledWith(
+      { _id: `artist-1:${postId}` },
+      {
+        $set: { reason: "copyright", updatedAt: expect.any(Date) },
+        $setOnInsert: expect.objectContaining({
+          reporterId: "artist-1",
+          postId: postId.toString(),
+          status: "open",
+        }),
+      },
+      { upsert: true },
+    );
+
+    posts.findOne.mockResolvedValueOnce({ userId: "artist-1" });
+    const ownPostResponse = await reportPost(
+      jsonRequest(`/api/posts/${postId}/report`, "POST", { reason: "other" }),
+      { params: Promise.resolve({ id: postId.toString() }) },
+    );
+    expect(ownPostResponse.status).toBe(400);
+    expect(reports.updateOne).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a profile image hosted outside the configured Cloudinary account", async () => {
@@ -307,6 +432,129 @@ describe("API content validation", () => {
         avatar: "https://example.com/custom-avatar.jpg",
       },
     ]);
+  });
+
+  it("marks only the selected activity notification as read", async () => {
+    const notifications = {
+      updateOne: vi.fn().mockResolvedValue({ matchedCount: 1 }),
+    };
+    const database = {
+      collection: vi.fn(() => notifications),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const response = await markNotificationRead(
+      new Request("http://localhost/api/notifications/follow%3Aartist-2%3Aartist-1", {
+        method: "PATCH",
+      }),
+      { params: Promise.resolve({ id: "follow:artist-2:artist-1" }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(notifications.updateOne).toHaveBeenCalledWith(
+      { _id: "follow:artist-2:artist-1", recipientId: "artist-1", readAt: null },
+      { $set: { readAt: expect.any(Date) } },
+    );
+    expect(notifications.updateOne).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns activity notifications with the total unread count", async () => {
+    const notificationCursor = {
+      sort: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      toArray: vi.fn().mockResolvedValue([
+        {
+          _id: "follow:artist-2:artist-1",
+          recipientId: "artist-1",
+          actorId: "artist-2",
+          type: "follow",
+          subjectId: "artist-1",
+          createdAt: new Date("2026-01-01T00:00:00.000Z"),
+          readAt: null,
+        },
+      ]),
+    };
+    const notifications = {
+      find: vi.fn(() => notificationCursor),
+      countDocuments: vi.fn().mockResolvedValue(3),
+    };
+    const actorCursor = {
+      toArray: vi.fn().mockResolvedValue([
+        {
+          _id: new ObjectId(),
+          googleId: "artist-2",
+          name: "Custom Artist",
+          handle: "custom-artist",
+          image: "https://example.com/custom-avatar.jpg",
+        },
+      ]),
+    };
+    const users = { find: vi.fn(() => actorCursor) };
+    const database = {
+      collection: vi.fn((name: string) =>
+        name === "notifications" ? notifications : users,
+      ),
+    };
+    vi.mocked(getDatabase).mockResolvedValue(database as never);
+
+    const response = await getActivityNotifications();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      unreadCount: 3,
+      notifications: [
+        {
+          id: "follow:artist-2:artist-1",
+          type: "follow",
+          actorName: "Custom Artist",
+          actorHandle: "@custom-artist",
+          actorAvatar: "https://example.com/custom-avatar.jpg",
+          message: "started following you",
+          read: false,
+        },
+      ],
+    });
+  });
+
+  it("creates activity notifications once and skips self-notifications", async () => {
+    const notifications = {
+      updateOne: vi.fn().mockResolvedValue({ matchedCount: 0, upsertedCount: 1 }),
+    };
+    const database = {
+      collection: vi.fn(() => notifications),
+    };
+    const db = database as never;
+
+    await createActivityNotification(db, {
+      type: "like",
+      recipientId: "artist-1",
+      actorId: "artist-2",
+      subjectId: "post-1",
+      postId: "post-1",
+    });
+    await createActivityNotification(db, {
+      type: "like",
+      recipientId: "artist-2",
+      actorId: "artist-2",
+      subjectId: "post-2",
+      postId: "post-2",
+    });
+
+    expect(notifications.updateOne).toHaveBeenCalledTimes(1);
+    expect(notifications.updateOne).toHaveBeenCalledWith(
+      { _id: "like:artist-2:post-1" },
+      {
+        $setOnInsert: expect.objectContaining({
+          type: "like",
+          recipientId: "artist-1",
+          actorId: "artist-2",
+          subjectId: "post-1",
+          postId: "post-1",
+          readAt: null,
+        }),
+      },
+      { upsert: true },
+    );
   });
 
   it("requires authentication before loading direct messages", async () => {

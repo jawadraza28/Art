@@ -1262,13 +1262,26 @@ button {
   font-size: 9px;
 }
 
-.rail-footer a {
+.rail-footer a,
+.rail-footer button {
   color: inherit;
   text-decoration: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
 }
 
-.rail-footer a:hover {
+.rail-footer a:hover,
+.rail-footer button:hover {
   color: var(--green);
+}
+
+.info-dialog-copy {
+  margin: 0 0 20px;
+  color: #70736c;
+  font-size: 13px;
+  line-height: 1.65;
 }
 
 .section-page {
@@ -2309,11 +2322,14 @@ button {
   right: 0;
   width: 290px;
   max-width: calc(100vw - 32px);
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 15px;
   background: #fffefa;
   box-shadow: 0 16px 38px rgba(38, 42, 34, 0.12);
+  overscroll-behavior: contain;
 }
 
 .notification-panel strong {
@@ -2333,6 +2349,21 @@ button {
   margin-bottom: 10px;
 }
 
+.notification-group + .notification-group {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+}
+
+.notification-group-heading {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
 .notification-message {
   display: flex;
   width: 100%;
@@ -2349,6 +2380,36 @@ button {
 
 .notification-message:hover {
   background: #f2f1eb;
+}
+
+.activity-notification-row.is-read {
+  opacity: 0.72;
+}
+
+.activity-notification-icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--green-dark);
+  background: #edf1ea;
+}
+
+.activity-notification-icon.like {
+  color: #b94a58;
+  background: #faeef0;
+}
+
+.activity-notification-icon.comment {
+  color: #856638;
+  background: #f5f0e5;
+}
+
+.activity-notification-row small.notification-time {
+  color: #898b83;
+  font-size: 8px;
 }
 
 .notification-message > span:nth-child(2) {
@@ -2658,6 +2719,21 @@ button {
 @media (max-width: 360px) {
   .mobile-nav-button {
     font-size: 6px;
+  }
+
+  .search-wrap {
+    min-width: 54px;
+  }
+
+  .search-input {
+    padding-right: 7px;
+    padding-left: 31px;
+  }
+
+  .top-actions > .sign-in-form .sign-in-button {
+    gap: 4px;
+    padding: 0 7px;
+    font-size: 8px;
   }
 }
 

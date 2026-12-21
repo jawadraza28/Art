@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import { getDatabase } from "@/lib/mongodb";
+import { createActivityNotification } from "@/lib/notifications";
 import { ObjectId } from "mongodb";
 
 export async function POST(
@@ -32,12 +33,19 @@ export async function POST(
     const applications = db.collection("job_applications");
     await applications.createIndex({ jobId: 1, userId: 1 }, { unique: true });
     try {
-      await applications.insertOne({
+      const application = await applications.insertOne({
         jobId: id,
         userId: session.user.id,
         applicantName: profile.name ?? "Artist",
         applicantEmail: session.user.email ?? "",
         createdAt: new Date(),
+      });
+      await createActivityNotification(db, {
+        type: "job_application",
+        recipientId: job.userId,
+        actorId: session.user.id,
+        subjectId: application.insertedId.toString(),
+        jobId: id,
       });
     } catch (error) {
       if (

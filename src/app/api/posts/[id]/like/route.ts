@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import { getDatabase } from "@/lib/mongodb";
+import { createActivityNotification } from "@/lib/notifications";
 import { ObjectId } from "mongodb";
 
 export async function POST(
@@ -18,7 +19,11 @@ export async function POST(
 
   try {
     const db = await getDatabase();
-    const posts = db.collection<{ likedBy?: string[]; likes?: number }>("posts");
+    const posts = db.collection<{
+      likedBy?: string[];
+      likes?: number;
+      userId?: string;
+    }>("posts");
     const postId = new ObjectId(id);
     const liked = await posts.updateOne(
       { _id: postId, likedBy: { $ne: session.user.id } },
@@ -27,7 +32,19 @@ export async function POST(
         $inc: { likes: 1 },
       },
     );
-    if (liked.matchedCount) return Response.json({ liked: true });
+    if (liked.matchedCount) {
+      const post = await posts.findOne({ _id: postId }, { projection: { userId: 1 } });
+      if (post?.userId) {
+        await createActivityNotification(db, {
+          type: "like",
+          recipientId: post.userId,
+          actorId: session.user.id,
+          subjectId: id,
+          postId: id,
+        });
+      }
+      return Response.json({ liked: true });
+    }
 
     const unliked = await posts.updateOne(
       { _id: postId, likedBy: session.user.id },

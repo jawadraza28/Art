@@ -83,6 +83,8 @@ Do not prefix secrets with `NEXT_PUBLIC_`; that would expose them to browsers.
 
 - Responsive desktop and mobile layouts, reduced-motion support, and a small set of UI animations.
 - MongoDB-backed artwork feed and Explore search across artwork captions, artists, and hashtags, with latest/popular sorting and availability filters.
+- Post owners can edit captions and tags or delete artwork; deletion also removes related comments, saved records, market listings, and notifications.
+- Signed-in artists can submit a report against another artist's artwork with a reason; reports are stored for review.
 - Artist profiles with editable photos, creative titles, pronouns, bios, skills, locations, portfolios, and availability.
 - Auth.js Google sign-in with duplicate-email profile prevention, first-login and returning-user greetings, and signed Cloudinary artwork and profile-photo uploads.
 - A Jobs board with posting, applying, and applicant viewing for the job owner.
@@ -90,13 +92,13 @@ Do not prefix secrets with `NEXT_PUBLIC_`; that would expose them to browsers.
 - An artist market for listing portfolio artwork, searching listings, contacting sellers, and closing a listing.
 - External YouTube/Instagram links instead of video uploads.
 
-Market listings currently support price/quote information and buyer-to-artist inquiries; Atelier does not collect payments, deliver digital files, or manage orders. Message notifications are in-app only; browser push and email delivery are not configured. There is no browser-only preview data. Production moderation tools, marketplace checkout/payouts, advertising integrations, and creator ad-revenue sharing still require dedicated provider and policy setup.
+Market listings currently support price/quote information and buyer-to-artist inquiries; Atelier does not collect payments, deliver digital files, or manage orders. Message notifications are in-app only; browser push and email delivery are not configured. There is no browser-only preview data. Submitted artwork reports are stored, but an admin moderation queue, blocking, and moderation decisions are not implemented. Marketplace checkout/payouts, advertising integrations, and creator ad-revenue sharing still require dedicated provider and policy setup.
 
 ## Recommended next features before public launch
 
-1. **Trust and safety:** user reporting, blocking, an admin moderation queue, and clear community guidelines. These should come before opening the platform to the public.
-2. **Account controls:** edit/delete artwork, close job listings, and account deletion with a documented data-retention policy.
-3. **Notifications and messaging safety:** in-app notifications for follows, comments, and job applications, plus reporting, blocking, rate limits, and abuse controls for direct messages.
+1. **Trust and safety:** blocking, an admin moderation queue, and moderation decisions for submitted reports. These should come before opening the platform to the public.
+2. **Account controls:** account deletion with a documented data-retention policy.
+3. **Notifications and messaging safety:** browser push/email delivery, blocking, rate limits, and abuse controls for direct messages.
 4. **Monetization:** choose a supported ad provider and its eligibility/privacy requirements first. Add marketplace payments and artist payouts only after choosing a payment provider and deciding fees, refunds, tax handling, and creator verification.
 
 Do not advertise creator earnings until an ad or payment provider is integrated and its requirements are met. Ads, creator payouts, marketplace checkout, and full moderation controls are not currently functional.
@@ -111,7 +113,7 @@ npm run build
 npm audit --omit=dev
 ```
 
-The automated tests cover content URL validation, Cloudinary account matching, tags, profile handles, MongoDB health reporting, and API authentication/validation responses. Google OAuth consent and Cloudinary uploads still need end-to-end testing in a private development deployment before launch.
+The automated tests cover content URL validation, Cloudinary account matching, tags, profile handles, MongoDB health reporting, post edit/delete/report authorization, and API authentication/validation responses. Google OAuth consent and Cloudinary uploads still need end-to-end testing in a private development deployment before launch.
 
 Free hosting, MongoDB, and image-storage quotas are useful for early testing but are not a guarantee of zero cost at scale. A domain is only a web address; hosting and image storage have separate plans and limits.
 #   A r t  

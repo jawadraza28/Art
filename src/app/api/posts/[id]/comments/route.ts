@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import { getDatabase } from "@/lib/mongodb";
+import { createActivityNotification } from "@/lib/notifications";
 import { ObjectId } from "mongodb";
 
 export async function GET(
@@ -118,6 +119,15 @@ export async function POST(
       { _id: new ObjectId(id) },
       { $inc: { comments: 1 } },
     );
+    if (typeof post.userId === "string") {
+      await createActivityNotification(db, {
+        type: "comment",
+        recipientId: post.userId,
+        actorId: session.user.id,
+        subjectId: result.insertedId.toString(),
+        postId: id,
+      });
+    }
     return Response.json(
       {
         id: result.insertedId.toString(),

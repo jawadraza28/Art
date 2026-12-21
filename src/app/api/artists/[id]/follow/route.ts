@@ -1,5 +1,6 @@
 import { auth } from "@/lib/auth";
 import { getDatabase } from "@/lib/mongodb";
+import { createActivityNotification } from "@/lib/notifications";
 import { ObjectId } from "mongodb";
 
 export async function POST(
@@ -17,7 +18,8 @@ export async function POST(
   }
 
   try {
-    const users = (await getDatabase()).collection<{
+    const db = await getDatabase();
+    const users = db.collection<{
       googleId: string;
       followerIds?: string[];
     }>("users");
@@ -34,7 +36,15 @@ export async function POST(
       { _id: artistId, followerIds: { $ne: session.user.id } },
       { $addToSet: { followerIds: session.user.id } },
     );
-    if (followed.matchedCount) return Response.json({ following: true });
+    if (followed.matchedCount) {
+      await createActivityNotification(db, {
+        type: "follow",
+        recipientId: target.googleId,
+        actorId: session.user.id,
+        subjectId: id,
+      });
+      return Response.json({ following: true });
+    }
 
     const unfollowed = await users.updateOne(
       { _id: artistId, followerIds: session.user.id },
